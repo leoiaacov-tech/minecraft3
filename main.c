@@ -26,26 +26,31 @@ PSP_MAIN_THREAD_ATTR(PSP_THREAD_ATTR_USER | PSP_THREAD_ATTR_VFPU);
 #define NHOT 10
 #define NOLD (6 + NHOT + 1 + 32)
 #define BAGN 30
-#define NSAVE (NOLD + BAGN)
+#define NMID (NOLD + BAGN)
+#define NSAVE (NMID + 24)
 #define INVC 8
 #define INVR 3
 #define EYE 1.62f
 #define SKY 0xFFEBC987u
 
-enum { AIR, GRASS, DIRT, STONE, SAND, LOG, LEAVES, PLANKS, BRICK, WATER, SNOW, COBBLE, GLASS, COAL, GRAVEL, BEDROCK, WOOLW, WOOLR, WOOLB, WOOLY, SHELF, TALLGRASS, FLOWR, FLOWY, NBLK };
+enum { AIR, GRASS, DIRT, STONE, SAND, LOG, LEAVES, PLANKS, BRICK, WATER, SNOW, COBBLE, GLASS, COAL, GRAVEL, BEDROCK, WOOLW, WOOLR, WOOLB, WOOLY, SHELF, TALLGRASS, FLOWR, FLOWY, IRONORE, GOLDORE, DIAORE, TABLE, SANDSTONE, SBRICK, FURNACE, NBLK };
+// objetos que no son bloques; las herramientas van de 4 en 4 (madera, piedra, hierro, diamante)
+enum { STICK, COALI, IRON, GOLD, DIAMOND, MEAT, PICK, AXE = PICK + 4, SHOVEL = AXE + 4, SWORD = SHOVEL + 4, NITEM = SWORD + 4 };
+static int item[NITEM], food = 10;
 #define isplant(b) ((b) >= TALLGRASS && (b) <= FLOWY)
 
 static unsigned char world[WX][WY][WZ];
 static int hot[NHOT] = {GRASS, DIRT, STONE, COBBLE, SAND, LOG, LEAVES, PLANKS, BRICK, GLASS};
-static const int invitems[INVC * INVR] = {
+static const int invitems[30] = {
     GRASS, DIRT, STONE, COBBLE, SAND, GRAVEL, SNOW, COAL,
     LOG, LEAVES, PLANKS, BRICK, GLASS, SHELF, BEDROCK, WATER,
-    WOOLW, WOOLR, WOOLB, WOOLY, TALLGRASS, FLOWR, FLOWY, 0};
+    WOOLW, WOOLR, WOOLB, WOOLY, TALLGRASS, FLOWR, FLOWY, IRONORE, GOLDORE, DIAORE, TABLE, SANDSTONE, SBRICK, FURNACE};
 static const float RD[3] = {32.0f, 48.0f, 68.0f};
 static int invopen = 0, icx = 0, icy = 0, rdist = 1;
 static float taptimer = 0.0f;
 static int menu = 1, msel = 0, survival = 0, hp = 10;
 static int have[32], bag[BAGN];
+static int recsel = 0;
 static int pausa = 0, psel = 0, page = 0, held = 0;
 // ajustes: distancia, camara, niebla, nubes, particulas, zombis, siempre de dia
 #define NOPT 7
@@ -61,7 +66,7 @@ static Chunk chunks[CX][CZ];
 static unsigned int __attribute__((aligned(16))) list[262144];
 static char savepath[300] = "world.sav";
 static unsigned int seed = 1337;
-static unsigned int __attribute__((aligned(16))) atlas[128 * 64];
+static unsigned int __attribute__((aligned(16))) atlas[128 * 128];
 static float tod = 0.8f, cloudt = 0.0f;
 
 // ---------- utilidades ----------
@@ -112,7 +117,13 @@ static void gen_world(void) {
             if (hh > WY - 8) hh = WY - 8;
             for (y = 0; y <= hh; y++) {
                 int b;
-                if (y < hh - 3) b = (y < hh - 6 && h2(x, y, z) > 0.985f) ? COAL : STONE;
+                if (y < hh - 3) {
+                    float o = h2(x, y, z);
+                    b = (y < hh - 4 && o > 0.975f) ? COAL : STONE;
+                    if (o < 0.016f) b = IRONORE;
+                    if (y < 14 && o > 0.45f && o < 0.458f) b = GOLDORE;
+                    if (y < 10 && o > 0.6f && o < 0.608f) b = DIAORE;
+                }
                 else if (y < hh) b = (hh >= 31) ? STONE : DIRT;
                 else if (hh <= WATER_LEVEL + 1) b = (hh <= WATER_LEVEL - 1 && vnoise(x * 0.12f, z * 0.12f) > 0.55f) ? GRAVEL : SAND;
                 else if (hh >= 36) b = SNOW;
@@ -161,7 +172,7 @@ static unsigned int packa(float r, float g, float b, int a) {
 
 static void gen_atlas(void) {
     int t, x, y;
-    for (t = 0; t < 26; t++)
+    for (t = 0; t < 34; t++)
         for (y = 0; y < 16; y++)
             for (x = 0; x < 16; x++) {
                 float n = h2(t, x, y), m = h2(t + 50, x / 2, y / 2);
@@ -248,6 +259,22 @@ static void gen_atlas(void) {
                     }
                     k = 0.9f + 0.2f * n;
                     break; }
+                case 26: case 27: case 28:
+                    if (h2(t, x / 3, y / 3) > 0.62f && n > 0.2f) {
+                        if (t == 26) { r = 215; g = 170; b = 140; } else if (t == 27) { r = 250; g = 215; b = 60; } else { r = 80; g = 225; b = 230; }
+                    }
+                    break;
+                case 29: case 30:
+                    r = 170; g = 120; b = 70; k = 0.85f + 0.25f * n;
+                    if (t == 29 && (x % 5 == 0 || y % 5 == 0)) k *= 0.6f;
+                    if (t == 30 && (y < 3 || (x > 2 && x < 7 && y > 5 && y < 12))) k *= 0.6f;
+                    break;
+                case 31: r = 216; g = 202; b = 145; k = (y % 8 == 0) ? 0.75f : 0.92f + 0.1f * n; break;
+                case 32: if (y % 8 == 0 || (x + (y / 8) * 8) % 16 == 0) k *= 0.55f; break;
+                case 33:
+                    if (x > 3 && x < 12 && y > 8 && y < 14) k = 0.25f;
+                    else if (y == 4 || y == 0) k *= 0.6f;
+                    break;
                 }
                 atlas[((t / 8) * 16 + y) * 128 + (t % 8) * 16 + x] = packa(r * k, g * k, b * k, a);
             }
@@ -278,13 +305,20 @@ static int tile_of(int b, int f) {
     case TALLGRASS: return 23;
     case FLOWR: return 24;
     case FLOWY: return 25;
+    case IRONORE: return 26;
+    case GOLDORE: return 27;
+    case DIAORE: return 28;
+    case TABLE: return f == 2 ? 29 : (f == 3 ? 8 : 30);
+    case SANDSTONE: return 31;
+    case SBRICK: return 32;
+    case FURNACE: return (f == 2 || f == 3) ? 3 : 33;
     }
     return 3;
 }
 static void tile_uv(int t, float *u0, float *v0, float *u1, float *v1) {
     float tx = (float)((t % 8) * 16), ty = (float)((t / 8) * 16);
     *u0 = (tx + 0.02f) / 128.0f; *u1 = (tx + 15.98f) / 128.0f;
-    *v0 = (ty + 0.02f) / 64.0f;  *v1 = (ty + 15.98f) / 64.0f;
+    *v0 = (ty + 0.02f) / 128.0f;  *v1 = (ty + 15.98f) / 128.0f;
 }
 
 // ---------- mallas ----------
@@ -529,6 +563,8 @@ static void save_game(void) {
     d[6 + NHOT] = (float)hp;
     for (hi = 0; hi < 32; hi++) d[7 + NHOT + hi] = (float)have[hi];
     for (hi = 0; hi < BAGN; hi++) d[NOLD + hi] = (float)bag[hi];
+    for (hi = 0; hi < NITEM; hi++) d[NMID + hi] = (float)item[hi];
+    d[NMID + 23] = (float)(food + 1);
     fwrite(world, 1, sizeof(world), f);
     fwrite(d, sizeof(float), NSAVE, f);
     fclose(f);
@@ -543,7 +579,7 @@ static int load_game(void) {
     sz = ftell(f);
     fseek(f, 0, SEEK_SET);
     nd = (sz - (long)sizeof(world)) / (long)sizeof(float);
-    if ((nd != NOLD && nd != NSAVE) || sz != (long)(sizeof(world) + nd * sizeof(float))) { fclose(f); return 0; }
+    if ((nd != NOLD && nd != NMID && nd != NSAVE) || sz != (long)(sizeof(world) + nd * sizeof(float))) { fclose(f); return 0; }
     int ok = fread(world, 1, sizeof(world), f) == sizeof(world) && fread(d, sizeof(float), nd, f) == (size_t)nd;
     fclose(f);
     if (!ok) return 0;
@@ -554,6 +590,9 @@ static int load_game(void) {
     hp = (int)d[6 + NHOT];
     if (hp < 1 || hp > 10) hp = 10;
     for (hi = 0; hi < 32; hi++) have[hi] = (int)d[7 + NHOT + hi];
+    for (hi = 0; hi < NITEM; hi++) item[hi] = (int)d[NMID + hi];
+    food = (int)d[NMID + 23] - 1;
+    if (food < 0 || food > 10) food = 10;
     vy = 0; fly = 0;
     return 1;
 }
@@ -619,7 +658,7 @@ static int hit_zombie(void) {
         float dx = zom[i].x - px, dy = zom[i].y + 1.0f - (py + EYE), dz = zom[i].z - pz;
         float d = sqrtf(dx * dx + dy * dy + dz * dz);
         if (d < 3.5f && d > 0.01f && (dx * fx + dy * fy + dz * fz) / d > 0.88f) {
-            zom[i].hp--; zom[i].flash = 0.2f; zom[i].vy = 4.0f;
+            zom[i].hp -= 1 + (item[SWORD] + item[SWORD + 1] + item[SWORD + 2] + item[SWORD + 3] > 0); zom[i].flash = 0.2f; zom[i].vy = 4.0f;
             return 1;
         }
     }
@@ -638,6 +677,196 @@ static void box(float x, float y, float z, float w, float h, unsigned int c) {
             o->x = x + (p[0] - 0.5f) * w; o->y = y + p[1] * h; o->z = z + (p[2] - 0.5f) * w;
         }
     sceGumDrawArray(GU_TRIANGLES, GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D, 36, 0, v);
+}
+
+// ---------- supervivencia ----------
+static int tier(int tool) {                    // 0 = nada, 1..4 = material
+    int i;
+    for (i = 3; i >= 0; i--) if (item[tool + i] > 0) return i + 1;
+    return 0;
+}
+static int rocky(int b) { return b == STONE || b == COBBLE || b == BRICK || b == COAL || (b >= IRONORE && b <= DIAORE) || b >= SANDSTONE; }
+static float hardness(int b) {
+    if (isplant(b)) return 0.05f;
+    if (rocky(b)) return 3.0f / (1.0f + 1.5f * tier(PICK));
+    if (b == LOG || b == PLANKS || b == SHELF || b == TABLE) return 1.5f / (1.0f + tier(AXE));
+    if (b == LEAVES || b == GLASS) return 0.25f;
+    return 0.7f / (1.0f + tier(SHOVEL));
+}
+static void collect(int b) {                   // lo que suelta cada bloque
+    int t = tier(PICK);
+    if (isplant(b) || b == GLASS) return;
+    if (rocky(b) && (!t || (b == IRONORE && t < 2) || ((b == GOLDORE || b == DIAORE) && t < 3))) return;
+    if (b == COAL) item[COALI]++;
+    else if (b == DIAORE) item[DIAMOND]++;
+    else have[b == GRASS ? DIRT : (b == STONE ? COBBLE : b)]++;
+}
+// codigo: < 100 = bloque, 100 + n = objeto
+typedef struct { const char *name; short out, qty, a, na, b, nb, station; } Rec;
+#define I(x) (100 + (x))
+#define TOOLS(nm, t, mat, q, st) {nm " MADERA", I(t), 1, PLANKS, q, I(STICK), st, TABLE}, {nm " PIEDRA", I(t + 1), 1, COBBLE, q, I(STICK), st, TABLE}, \
+    {nm " HIERRO", I(t + 2), 1, I(IRON), q, I(STICK), st, TABLE}, {nm " DIAMANTE", I(t + 3), 1, I(DIAMOND), q, I(STICK), st, TABLE}
+static const Rec rec[] = {
+    {"TABLAS", PLANKS, 4, LOG, 1, 0, 0, 0}, {"PALOS", I(STICK), 4, PLANKS, 2, 0, 0, 0},
+    {"MESA", TABLE, 1, PLANKS, 4, 0, 0, 0}, {"HORNO", FURNACE, 1, COBBLE, 8, 0, 0, TABLE},
+    TOOLS("PICO", PICK, 0, 3, 2), TOOLS("HACHA", AXE, 0, 3, 2), TOOLS("PALA", SHOVEL, 0, 1, 2), TOOLS("ESPADA", SWORD, 0, 2, 1),
+    {"VIDRIO", GLASS, 1, SAND, 1, I(COALI), 1, FURNACE}, {"PIEDRA", STONE, 1, COBBLE, 1, I(COALI), 1, FURNACE},
+    {"LINGOTE HIERRO", I(IRON), 1, IRONORE, 1, I(COALI), 1, FURNACE}, {"LINGOTE ORO", I(GOLD), 1, GOLDORE, 1, I(COALI), 1, FURNACE},
+    {"ARENISCA", SANDSTONE, 1, SAND, 4, 0, 0, 0}, {"LADRILLO PIEDRA", SBRICK, 4, STONE, 4, 0, 0, TABLE},
+    {"ESTANTERIA", SHELF, 1, PLANKS, 6, 0, 0, TABLE}};
+#define NREC ((int)(sizeof(rec) / sizeof(rec[0])))
+static int *stock(int code) { return code >= 100 ? &item[code - 100] : &have[code]; }
+static int near_block(int b) {
+    int x, y, z;
+    for (x = -4; x <= 4; x++)
+        for (y = -3; y <= 3; y++)
+            for (z = -4; z <= 4; z++)
+                if (inworld((int)px + x, (int)py + y, (int)pz + z) && world[(int)px + x][(int)py + y][(int)pz + z] == b) return 1;
+    return 0;
+}
+static int can_craft(const Rec *r) {
+    return *stock(r->a) >= r->na && (!r->nb || *stock(r->b) >= r->nb) && (!r->station || near_block(r->station));
+}
+static void craft(int i) {
+    const Rec *r = &rec[i];
+    if (!can_craft(r)) return;
+    *stock(r->a) -= r->na;
+    if (r->nb) *stock(r->b) -= r->nb;
+    *stock(r->out) += r->qty;
+}
+
+// ---------- animales: 0 cerdo, 1 oveja, 2 vaca, 3 gallina ----------
+#define NA 8
+static struct { float x, y, z, vy, dir, think, flee; int hp, kind, walk; } ani[NA];
+static void update_animals(float dt) {
+    int i, y;
+    for (i = 0; i < NA; i++) {
+        float dx = ani[i].x - px, dz = ani[i].z - pz, d2 = dx * dx + dz * dz;
+        if (ani[i].hp <= 0 || d2 > 48.0f * 48.0f) {     // aparecer en el pasto cercano
+            int x = (int)px + rand() % 49 - 24, z = (int)pz + rand() % 49 - 24;
+            ani[i].hp = 0;
+            if (rand() % 60 || x < 1 || z < 1 || x >= WX - 1 || z >= WZ - 1) continue;
+            for (y = WY - 3; y > 0 && !solid(world[x][y][z]); y--) {}
+            if (world[x][y][z] != GRASS) continue;
+            ani[i].x = x + 0.5f; ani[i].z = z + 0.5f; ani[i].y = y + 1.0f;
+            ani[i].kind = i % 4; ani[i].hp = 3; ani[i].think = 0; ani[i].flee = 0; ani[i].vy = 0;
+            continue;
+        }
+        ani[i].think -= dt; ani[i].flee -= dt;
+        float speed = 1.0f;
+        if (ani[i].flee > 0) { speed = 3.2f; ani[i].walk = 1; ani[i].dir = atan2f(dz, dx); }
+        else if (hot[sel] == TALLGRASS && d2 < 100.0f) { ani[i].walk = d2 > 4.0f; ani[i].dir = atan2f(-dz, -dx); }   // siguen la hierba
+        else if (ani[i].think <= 0) {
+            ani[i].think = 1.0f + rand() % 4; ani[i].walk = rand() % 2; ani[i].dir = (rand() % 628) / 100.0f;
+        }
+        if (ani[i].walk) {
+            float nx = ani[i].x + cosf(ani[i].dir) * speed * dt, nz = ani[i].z + sinf(ani[i].dir) * speed * dt;
+            int ix = (int)floorf(nx), iy = (int)floorf(ani[i].y), iz = (int)floorf(nz);
+            int danger = blk(ix, iy - 1, iz) == WATER || blk(ix, iy, iz) == WATER ||
+                         (!solid(blk(ix, iy - 1, iz)) && !solid(blk(ix, iy - 2, iz)) && !solid(blk(ix, iy - 3, iz)));
+            if (danger && ani[i].vy == 0) ani[i].dir += 2.5f;
+            else if (zfree(nx, ani[i].y, nz)) { ani[i].x = nx; ani[i].z = nz; }
+            else if (ani[i].vy == 0) { ani[i].vy = 7.0f; }
+        }
+        ani[i].vy -= 22.0f * dt;
+        float ny = ani[i].y + ani[i].vy * dt;
+        if (zfree(ani[i].x, ny, ani[i].z)) ani[i].y = ny;
+        else { if (ani[i].vy < 0) ani[i].y = floorf(ny + 0.05f) + 1.0f; ani[i].vy = 0; }
+    }
+}
+static int hit_animal(void) {
+    float fx = sinf(yaw) * cosf(pitch), fy = sinf(pitch), fz = -cosf(yaw) * cosf(pitch);
+    int i;
+    for (i = 0; i < NA; i++) {
+        if (ani[i].hp <= 0) continue;
+        float dx = ani[i].x - px, dy = ani[i].y + 0.5f - (py + EYE), dz = ani[i].z - pz;
+        float d = sqrtf(dx * dx + dy * dy + dz * dz);
+        if (d < 3.5f && d > 0.01f && (dx * fx + dy * fy + dz * fz) / d > 0.88f) {
+            ani[i].hp -= 1 + (tier(SWORD) > 1); ani[i].flee = 4.0f; ani[i].vy = 4.0f;
+            if (ani[i].hp <= 0 && survival) {
+                if (ani[i].kind == 1) have[WOOLW]++;
+                else item[MEAT] += ani[i].kind == 2 ? 3 : 1;
+            }
+            return 1;
+        }
+    }
+    return 0;
+}
+static void draw_animals(void) {
+    static const unsigned int col[4] = {0xFF9090F0u, 0xFFE8E8E8u, 0xFF304060u, 0xFFFFFFFFu};
+    static const float size[4] = {0.7f, 0.8f, 0.9f, 0.4f};
+    int i, k;
+    for (i = 0; i < NA; i++) {
+        float dx = ani[i].x - px, dz = ani[i].z - pz, w = size[ani[i].kind], x = ani[i].x, y = ani[i].y, z = ani[i].z;
+        if (ani[i].hp <= 0 || dx * dx + dz * dz > 900.0f) continue;
+        unsigned int c = ani[i].flee > 3.7f ? 0xFF3030E0u : col[ani[i].kind];
+        float hx = cosf(ani[i].dir) * w * 0.65f, hz = sinf(ani[i].dir) * w * 0.65f;
+        for (k = 0; k < 4; k++)
+            box(x + ((k & 1) ? 0.3f : -0.3f) * w, y, z + ((k & 2) ? 0.3f : -0.3f) * w, w * 0.2f, w * 0.45f, ani[i].kind == 3 ? 0xFF20B0F0u : c);
+        box(x, y + w * 0.45f, z, w, w * 0.6f, c);
+        box(x + hx, y + w * 0.75f, z + hz, w * 0.55f, w * 0.55f, ani[i].kind == 1 ? 0xFF8090B0u : c);
+    }
+}
+
+static int *slot(int i) { return i < BAGN ? &bag[i] : &hot[i - BAGN]; }
+static void stash(int b) {                     // guardar en el primer hueco
+    int i;
+    for (i = 0; i < BAGN + NHOT; i++) if (!*slot(i)) { *slot(i) = b; return; }
+}
+static void sync_inv(void) {                   // en supervivencia solo lo que tienes
+    int i, b;
+    for (i = 0; i < BAGN + NHOT; i++) if (*slot(i) && have[*slot(i)] <= 0) *slot(i) = 0;
+    for (b = 1; b < NBLK; b++) {
+        if (have[b] <= 0 || b == held) continue;
+        for (i = 0; i < BAGN + NHOT && *slot(i) != b; i++) {}
+        if (i == BAGN + NHOT) stash(b);
+    }
+}
+static int page_item(int i) {                  // pagina 2: todos / crear
+    if (survival) return 0;
+    return i < 30 ? invitems[i] : 0;
+}
+static void config(int write) {
+    char path[320], *s;
+    FILE *f;
+    int i;
+    strcpy(path, savepath);
+    s = strrchr(path, '/');
+    strcpy(s ? s + 1 : path, "config.sav");
+    f = fopen(path, write ? "wb" : "rb");
+    if (!f) return;
+    if (write) fwrite(opt, sizeof(int), NOPT, f);
+    else if (fread(opt, sizeof(int), NOPT, f) != NOPT) opt[0] = 1;
+    fclose(f);
+    for (i = 0; i < NOPT; i++) if (opt[i] < 0 || opt[i] > (i < 2 ? 2 : 1)) opt[i] = (i < 2);
+    rdist = opt[0];
+}
+
+static void start_game(int surv, int fresh) {
+    char *s = strrchr(savepath, '/');
+    int i, j;
+    s = s ? s + 1 : savepath;
+    survival = surv;
+    strcpy(s, surv ? "surv.sav" : "world.sav");
+    seed = sceKernelGetSystemTimeLow();
+    srand(seed);
+    memset(have, 0, sizeof(have));
+    memset(item, 0, sizeof(item));
+    memset(ani, 0, sizeof(ani));
+    food = 10;
+    hp = 10; air = 10.0f; mining = 0; invopen = 0; pausa = 0; held = 0; page = 0;
+    memset(bag, 0, sizeof(bag));
+    for (i = 0; i < NHOT; i++) {
+        static const int def[NHOT] = {GRASS, DIRT, STONE, COBBLE, SAND, LOG, LEAVES, PLANKS, BRICK, GLASS};
+        hot[i] = surv ? 0 : def[i];
+    }
+    if (fresh || !load_game()) { gen_world(); spawn(); }
+    for (i = 0; i < CX; i++)
+        for (j = 0; j < CZ; j++) {
+            if (chunks[i][j].v) free(chunks[i][j].v);
+            chunks[i][j].v = 0; chunks[i][j].n = 0; chunks[i][j].nop = 0; chunks[i][j].dirty = 1;
+        }
+    memset(zom, 0, sizeof(zom));
 }
 
 // ---------- carga por zonas ----------
@@ -711,82 +940,6 @@ static void number(int x, int y, int v) {
     char b[16];
     snprintf(b, sizeof(b), "%d", v > 999 ? 999 : v);
     text(x, y, b, 2, 0xFFFFFFFFu);
-}
-
-// ---------- supervivencia ----------
-static float hardness(int b) {
-    if (isplant(b)) return 0.05f;
-    if (b == STONE || b == COBBLE || b == BRICK || b == COAL) return 1.4f;
-    if (b == LOG || b == PLANKS || b == SHELF) return 0.9f;
-    if (b == LEAVES || b == GLASS) return 0.25f;
-    return 0.5f;
-}
-static void craft(int b) {
-    int from = 0, need = 1, give = 1;
-    if (b == PLANKS) { from = LOG; give = 4; }
-    else if (b == GLASS) { from = SAND; need = 2; }
-    else if (b == BRICK) { from = DIRT; need = 2; }
-    else if (b == SHELF) { from = PLANKS; need = 3; }
-    else if (b == STONE) { from = COBBLE; need = 2; }
-    if (from && have[from] >= need) { have[from] -= need; have[b] += give; }
-}
-static int *slot(int i) { return i < BAGN ? &bag[i] : &hot[i - BAGN]; }
-static void stash(int b) {                     // guardar en el primer hueco
-    int i;
-    for (i = 0; i < BAGN + NHOT; i++) if (!*slot(i)) { *slot(i) = b; return; }
-}
-static void sync_inv(void) {                   // en supervivencia solo lo que tienes
-    int i, b;
-    for (i = 0; i < BAGN + NHOT; i++) if (*slot(i) && have[*slot(i)] <= 0) *slot(i) = 0;
-    for (b = 1; b < NBLK; b++) {
-        if (have[b] <= 0 || b == held) continue;
-        for (i = 0; i < BAGN + NHOT && *slot(i) != b; i++) {}
-        if (i == BAGN + NHOT) stash(b);
-    }
-}
-static const int recipes[5] = {PLANKS, GLASS, BRICK, SHELF, STONE};
-static int page_item(int i) {                  // pagina 2: todos / crear
-    if (survival) return i < 5 ? recipes[i] : 0;
-    return i < INVC * INVR ? invitems[i] : 0;
-}
-static void config(int write) {
-    char path[320], *s;
-    FILE *f;
-    int i;
-    strcpy(path, savepath);
-    s = strrchr(path, '/');
-    strcpy(s ? s + 1 : path, "config.sav");
-    f = fopen(path, write ? "wb" : "rb");
-    if (!f) return;
-    if (write) fwrite(opt, sizeof(int), NOPT, f);
-    else if (fread(opt, sizeof(int), NOPT, f) != NOPT) opt[0] = 1;
-    fclose(f);
-    for (i = 0; i < NOPT; i++) if (opt[i] < 0 || opt[i] > (i < 2 ? 2 : 1)) opt[i] = (i < 2);
-    rdist = opt[0];
-}
-
-static void start_game(int surv, int fresh) {
-    char *s = strrchr(savepath, '/');
-    int i, j;
-    s = s ? s + 1 : savepath;
-    survival = surv;
-    strcpy(s, surv ? "surv.sav" : "world.sav");
-    seed = sceKernelGetSystemTimeLow();
-    srand(seed);
-    memset(have, 0, sizeof(have));
-    hp = 10; air = 10.0f; mining = 0; invopen = 0; pausa = 0; held = 0; page = 0;
-    memset(bag, 0, sizeof(bag));
-    for (i = 0; i < NHOT; i++) {
-        static const int def[NHOT] = {GRASS, DIRT, STONE, COBBLE, SAND, LOG, LEAVES, PLANKS, BRICK, GLASS};
-        hot[i] = surv ? 0 : def[i];
-    }
-    if (fresh || !load_game()) { gen_world(); spawn(); }
-    for (i = 0; i < CX; i++)
-        for (j = 0; j < CZ; j++) {
-            if (chunks[i][j].v) free(chunks[i][j].v);
-            chunks[i][j].v = 0; chunks[i][j].n = 0; chunks[i][j].nop = 0; chunks[i][j].dirty = 1;
-        }
-    memset(zom, 0, sizeof(zom));
 }
 
 // ---------- callbacks de salida ----------
@@ -884,6 +1037,14 @@ int main(int argc, char *argv[]) {
             else if (pressed & PSP_CTRL_SELECT) { invopen = 1; page = 0; pressed = 0; }
         }
         if (invopen) {
+            static int rsel = 0;
+            if (survival && page) {                   // lista de crafteo
+                if (pressed & PSP_CTRL_UP) rsel = (rsel + NREC - 1) % NREC;
+                if (pressed & PSP_CTRL_DOWN) rsel = (rsel + 1) % NREC;
+                if (pressed & PSP_CTRL_CROSS) craft(rsel);
+                pressed &= PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER;
+            }
+            recsel = rsel;
             int rows = page ? 3 : 4;
             if (pressed & (PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER)) { page = !page; icy = 0; rows = page ? 3 : 4; }
             if (pressed & PSP_CTRL_LEFT) icx = (icx + 9) % 10;
@@ -896,8 +1057,7 @@ int main(int argc, char *argv[]) {
                 int i2 = icy * 10 + icx;
                 if (!page) { int *q = slot(i2), t = *q; *q = held; held = t; }     // tomar / dejar
                 else if (page_item(i2)) {
-                    if (survival) craft(page_item(i2));
-                    else hot[sel] = page_item(i2);
+                    hot[sel] = page_item(i2);
                 }
             }
         }
@@ -961,11 +1121,15 @@ int main(int argc, char *argv[]) {
             else air = 10.0f;
             if (air <= 0) { drown += dt; if (drown > 1.0f) { drown = 0; hp--; hurt = 0.4f; } }
             regen += dt;
-            if (regen > 6.0f) { regen = 0; if (hp < 10) hp++; }
-            if (hp <= 0) { spawn(); memset(zom, 0, sizeof(zom)); hp = 10; air = 10.0f; hurt = 1.0f; }
+            if (regen > 6.0f) { regen = 0; if (hp < 10 && food > 6) hp++; else if (food == 0 && hp > 1) hp--; }
+            static float hunger = 0;
+            hunger += dt;
+            if (hunger > 40.0f) { hunger = 0; if (food > 0) food--; }
+            if (hp <= 0) { food = 10; spawn(); memset(zom, 0, sizeof(zom)); hp = 10; air = 10.0f; hurt = 1.0f; }
         }
         if (!opt[5]) memset(zom, 0, sizeof(zom));
         if (survival && !menu && !pausa && opt[5]) update_zombies(dt, cosf(tod * 6.2831853f) < -0.1f);
+        if (!menu && !pausa) update_animals(dt);
         if (hurt > 0) hurt -= dt;
 
         // romper / poner
@@ -980,7 +1144,10 @@ int main(int argc, char *argv[]) {
             int brk = pad.Buttons & PSP_CTRL_RTRIGGER, plc = pad.Buttons & PSP_CTRL_LTRIGGER;
             static int mx, my, mz;
             int hit = (brk || plc) && raycast(&hx, &hy, &hz, &lx, &ly, &lz);
-            if (survival && (pressed & PSP_CTRL_RTRIGGER) && hit_zombie()) { brk = 0; hit = 0; cool = 0.3f; }
+            if ((pressed & PSP_CTRL_RTRIGGER) && ((survival && hit_zombie()) || hit_animal())) { brk = 0; hit = 0; cool = 0.3f; }
+            if (survival && (pressed & PSP_CTRL_LTRIGGER) && !hot[sel] && item[MEAT] > 0 && food < 10) {    // comer
+                item[MEAT]--; food = food > 7 ? 10 : food + 3;
+            }
             if (!brk || !hit) mining = 0;
             if (brk && hit) {
                 int t = world[hx][hy][hz], go = cool <= 0;
@@ -990,7 +1157,7 @@ int main(int argc, char *argv[]) {
                     go = mining >= 1.0f;
                 }
                 if (go) {
-                    if (survival && !isplant(t)) have[t == GRASS ? DIRT : (t == STONE ? COBBLE : t)]++;
+                    if (survival) collect(t);
                     burst(hx, hy, hz, t); set_block(hx, hy, hz, AIR); cool = 0.2f; mining = 0;
                 }
             } else if (plc && hit && hot[sel] && cool <= 0 && (!survival || have[hot[sel]] > 0) &&
@@ -1030,7 +1197,7 @@ int main(int argc, char *argv[]) {
         sceGuEnable(GU_ALPHA_TEST);
         sceGuAlphaFunc(GU_GREATER, 0, 0xff);
         sceGuTexMode(GU_PSM_8888, 0, 0, 0);
-        sceGuTexImage(0, 128, 64, 128, atlas);
+        sceGuTexImage(0, 128, 128, 128, atlas);
         sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
         sceGuTexFilter(GU_NEAREST, GU_NEAREST);
         sceGuTexWrap(GU_CLAMP, GU_CLAMP);
@@ -1119,6 +1286,8 @@ int main(int argc, char *argv[]) {
             box(zom[i].x, zom[i].y + 1.32f, zom[i].z, 0.46f, 0.46f, red ? 0xFF3030E0u : 0xFF409860u); // cabeza
         }
 
+        if (!menu) draw_animals();
+
         {   // particulas
             CVtx *pv = (CVtx *)sceGuGetMemory(NPART * 6 * sizeof(CVtx));
             int pn = 0, k;
@@ -1199,6 +1368,7 @@ int main(int argc, char *argv[]) {
         rect(239, 130, 2, 12, 0xFFFFFFFF);
         if (invopen) {
             rect(64, 22, 352, 176, 0xE0303030u);
+            if (!(survival && page))
             for (i = 0; i < (page ? 30 : BAGN + NHOT); i++) {
                 int bx = 70 + (i % 10) * 34, by = 46 + (i / 10) * 34 + (i >= BAGN ? 8 : 0);
                 rect(bx, by, 32, 32, (i % 10 == icx && i / 10 == icy) ? 0xFFFFFFFFu : (i == BAGN + sel ? 0xFF40E0FFu : 0xFF808080u));
@@ -1249,16 +1419,34 @@ int main(int argc, char *argv[]) {
                 text(70, 30, page ? (survival ? "CREAR" : "TODOS LOS BLOQUES") : "MI INVENTARIO", 2, 0xFFFFFFFFu);
                 text(326, 32, "L R CAMBIAR", 2, 0xFFC0C0C0u);
                 if (survival)
-                    for (i = 0; i < (page ? 5 : BAGN + NHOT); i++) {
+                    for (i = 0; i < (page ? 0 : BAGN + NHOT); i++) {
                         int it = page ? page_item(i) : *slot(i);
                         if (it) number(70 + (i % 10) * 34 + 3, 46 + (i / 10) * 34 + (i >= BAGN ? 8 : 0) + 20, have[it]);
                     }
-                if (survival && page) text(70, 160, "X CREA EL BLOQUE MARCADO", 2, 0xFFFFFFFFu);
+                if (survival && page) {
+                    int top = recsel < 4 ? 0 : (recsel > NREC - 4 ? NREC - 7 : recsel - 3), k;
+                    for (k = 0; k < 7; k++) {
+                        const Rec *r = &rec[top + k];
+                        int y = 50 + k * 18;
+                        if (top + k == recsel) rect(68, y - 3, 344, 16, 0xFF707070u);
+                        text(72, y, r->name, 2, can_craft(r) ? 0xFF60FF60u : 0xFF909090u);
+                        number(210, y, *stock(r->out));
+                    }
+                    const Rec *r = &rec[recsel];
+                    static const char *iname[6] = {"PALOS", "CARBON", "HIERRO", "ORO", "DIAMANTE", "CARNE"};
+                    static const char *bname[NBLK] = {[LOG] = "TRONCO", [PLANKS] = "TABLAS", [COBBLE] = "ROCA", [SAND] = "ARENA", [STONE] = "PIEDRA", [IRONORE] = "MENA HIERRO", [GOLDORE] = "MENA ORO"};
+                    number(250, 60, r->na); text(272, 60, r->a >= 100 ? iname[r->a - 100] : bname[r->a], 2, 0xFFFFFFFFu);
+                    if (r->nb) { number(250, 76, r->nb); text(272, 76, iname[r->b - 100], 2, 0xFFFFFFFFu); }
+                    if (r->station) text(250, 100, r->station == TABLE ? "CERCA DE MESA" : "CERCA DE HORNO", 2, 0xFF40E0FFu);
+                    text(72, 180, "X CREAR", 2, 0xFFFFFFFFu);
+                }
             }
             if (survival && !invopen && !pausa) {
                 for (i = 0; i < NHOT; i++) if (hot[i]) number(90 + i * 30 + 3, SCR_H - 17, have[hot[i]]);
                 for (i = 0; i < 10; i++) rect(90 + i * 12, SCR_H - 52, 9, 9, i < hp ? 0xFF3030E0u : 0xFF303030u);
-                if (air < 10.0f && air > 0) rect(274, SCR_H - 52, (int)(air * 12), 8, 0xFFFFC060u);
+                for (i = 0; i < 10; i++) rect(274 + i * 12, SCR_H - 52, 9, 9, i < food ? 0xFF3080C0u : 0xFF303030u);
+                text(4, 24, "CARNE", 2, 0xFFFFFFFFu); number(50, 24, item[MEAT]);
+                if (air < 10.0f && air > 0) rect(274, SCR_H - 64, (int)(air * 12), 8, 0xFFFFC060u);
                 if (mining > 0) rect(220, 150, (int)(mining * 40), 4, 0xFFFFFFFFu);
                 if (hurt > 0) rect(0, 0, SCR_W, SCR_H, 0x500000FFu);
             }
