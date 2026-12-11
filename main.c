@@ -16,17 +16,18 @@ PSP_MAIN_THREAD_ATTR(PSP_THREAD_ATTR_USER | PSP_THREAD_ATTR_VFPU);
 #define BUF_W 512
 #define SCR_W 480
 #define SCR_H 272
-#define WX 64
-#define WY 32
-#define WZ 64
+#define WX 96
+#define WY 48
+#define WZ 96
 #define CS 16
 #define CX (WX / CS)
 #define CZ (WZ / CS)
-#define WATER_LEVEL 10
+#define WATER_LEVEL 14
+#define NHOT 10
 #define EYE 1.62f
 #define SKY 0xFFEBC987u
 
-enum { AIR, GRASS, DIRT, STONE, SAND, LOG, LEAVES, PLANKS, BRICK, WATER, NBLK };
+enum { AIR, GRASS, DIRT, STONE, SAND, LOG, LEAVES, PLANKS, BRICK, WATER, SNOW, COBBLE, GLASS, COAL, NBLK };
 
 static unsigned char world[WX][WY][WZ];
 static const unsigned char colTop[NBLK][3] = {
@@ -35,16 +36,19 @@ static const unsigned char colTop[NBLK][3] = {
 static const unsigned char colSide[NBLK][3] = {
     {0, 0, 0}, {134, 96, 67}, {134, 96, 67}, {125, 125, 125}, {219, 207, 142},
     {102, 78, 48}, {50, 130, 40}, {170, 130, 80}, {150, 60, 50}, {50, 100, 220}};
-static const int hot[8] = {GRASS, DIRT, STONE, SAND, LOG, LEAVES, PLANKS, BRICK};
+static const int hot[NHOT] = {GRASS, DIRT, STONE, COBBLE, SAND, LOG, LEAVES, PLANKS, BRICK, GLASS};
 
-typedef struct { unsigned int c; float x, y, z; } Vtx;
+typedef struct { float u, v; unsigned int c; float x, y, z; } Vtx;
+typedef struct { unsigned int c; float x, y, z; } CVtx;
 typedef struct { unsigned int c; short x, y, z; } V2;
-typedef struct { Vtx *v; int n; int dirty; } Chunk;
+typedef struct { Vtx *v; int n; int nop; int dirty; } Chunk;
 static Chunk chunks[CX][CZ];
 
 static unsigned int __attribute__((aligned(16))) list[262144];
 static char savepath[300] = "world.sav";
 static unsigned int seed = 1337;
+static unsigned int __attribute__((aligned(16))) atlas[128 * 32];
+static float tod = 0.8f, ctime = 0.0f;
 
 // ---------- utilidades ----------
 static float hashf(int x, int z) {
@@ -84,23 +88,33 @@ static int solid(int b) { return b != AIR && b != WATER; }
 static int inworld(int x, int y, int z) { return x >= 0 && x < WX && y >= 0 && y < WY && z >= 0 && z < WZ; }
 
 // ---------- mundo ----------
+static float h2(int a, int b, int c) {
+    unsigned int h = (unsigned int)a * 73856093u ^ (unsigned int)b * 19349663u ^ (unsigned int)c * 83492791u;
+    h = (h ^ (h >> 13)) * 1274126177u;
+    h ^= h >> 16;
+    return (h & 255) / 255.0f;
+}
+
 static void gen_world(void) {
     int x, y, z, i;
     memset(world, 0, sizeof(world));
     for (x = 0; x < WX; x++)
         for (z = 0; z < WZ; z++) {
-            int hh = (int)(6 + vnoise(x * 0.04f, z * 0.04f) * 14 + vnoise(x * 0.12f, z * 0.12f) * 4);
+            int hh = (int)(6 + vnoise(x * 0.02f, z * 0.02f) * 24 + vnoise(x * 0.06f, z * 0.06f) * 8 + vnoise(x * 0.15f, z * 0.15f) * 3);
             if (hh > WY - 8) hh = WY - 8;
             for (y = 0; y <= hh; y++) {
                 int b;
-                if (y < hh - 3) b = STONE;
-                else if (y < hh) b = DIRT;
-                else b = (hh <= WATER_LEVEL + 1) ? SAND : GRASS;
+                if (y < hh - 3) b = (y < hh - 6 && h2(x, y, z) > 0.985f) ? COAL : STONE;
+                else if (y < hh) b = (hh >= 31) ? STONE : DIRT;
+                else if (hh <= WATER_LEVEL + 1) b = SAND;
+                else if (hh >= 36) b = SNOW;
+                else if (hh >= 31) b = STONE;
+                else b = GRASS;
                 world[x][y][z] = b;
             }
             for (y = hh + 1; y <= WATER_LEVEL; y++) world[x][y][z] = WATER;
         }
-    for (i = 0; i < 140; i++) {
+    for (i = 0; i < 300; i++) {
         x = 3 + rand() % (WX - 6);
         z = 3 + rand() % (WZ - 6);
         for (y = WY - 1; y > 0 && world[x][y][z] == AIR; y--) {}
@@ -119,6 +133,96 @@ static void gen_world(void) {
     }
 }
 
+// ---------- texturas (se generan por codigo) ----------
+static unsigned int packa(float r, float g, float b, int a) {
+    if (r > 255) r = 255;
+    if (g > 255) g = 255;
+    if (b > 255) b = 255;
+    return ((unsigned int)a << 24) | ((unsigned int)b << 16) | ((unsigned int)g << 8) | (unsigned int)r;
+}
+
+static void gen_atlas(void) {
+    int t, x, y;
+    for (t = 0; t < 16; t++)
+        for (y = 0; y < 16; y++)
+            for (x = 0; x < 16; x++) {
+                float n = h2(t, x, y), m = h2(t + 50, x / 2, y / 2);
+                float r = 125, g = 125, b = 125, k = 0.82f + 0.3f * n;
+                int a = 255;
+                switch (t) {
+                case 0: r = 88; g = 165; b = 52; k = 0.8f + 0.4f * n; break;
+                case 1:
+                    if (y < 3 + (h2(1, x, 0) > 0.5f ? 1 : 0)) { r = 88; g = 165; b = 52; }
+                    else { r = 134; g = 96; b = 67; }
+                    k = 0.8f + 0.4f * n; break;
+                case 2: r = 134; g = 96; b = 67; k = (n > 0.93f) ? 0.6f : 0.78f + 0.44f * n; break;
+                case 3: if (m > 0.8f) k *= 0.85f; break;
+                case 4: r = 219; g = 207; b = 142; k = 0.93f + 0.14f * n; break;
+                case 5: r = 102; g = 78; b = 48; k = 0.7f + 0.3f * h2(5, x, 0) + 0.15f * n; break;
+                case 6: {
+                    float dx = fabsf((float)(x * 2 - 15)) / 2.0f, dy = fabsf((float)(y * 2 - 15)) / 2.0f;
+                    float d = dx > dy ? dx : dy;
+                    if (d > 6.5f) { r = 102; g = 78; b = 48; k = 0.8f + 0.2f * n; }
+                    else { r = 176; g = 140; b = 88; k = (((int)d) % 2 ? 0.85f : 1.0f) * (0.95f + 0.1f * n); }
+                    break; }
+                case 7: r = 45; g = 125; b = 35; k = 0.55f + 0.8f * n; if (m > 0.75f) k *= 0.7f; break;
+                case 8:
+                    r = 170; g = 130; b = 80; k = 0.9f + 0.2f * n;
+                    if (y % 4 == 3) k *= 0.7f;
+                    if (x == (((y / 4) % 2) ? 4 : 11)) k *= 0.75f;
+                    break;
+                case 9:
+                    if (y % 4 == 3 || (x + ((y / 4) % 2) * 4) % 8 == 7) { r = 175; g = 170; b = 165; k = 0.9f + 0.1f * n; }
+                    else { r = 150; g = 60; b = 50; k = 0.85f + 0.3f * n; }
+                    break;
+                case 10: r = 40; g = 100; b = 215; k = 0.9f + 0.2f * h2(10, x / 3, y / 3); break;
+                case 11: r = 240; g = 245; b = 250; k = 0.93f + 0.07f * n; break;
+                case 12:
+                    if (y < 4 + (h2(12, x, 0) > 0.5f ? 1 : 0)) { r = 240; g = 245; b = 250; }
+                    else { r = 134; g = 96; b = 67; }
+                    k = 0.85f + 0.2f * n; break;
+                case 13: {
+                    int xx = x + ((y / 4) % 2) * 2;
+                    k = (0.65f + 0.35f * h2(13, xx / 4, y / 4)) * (0.95f + 0.1f * n);
+                    if (y % 4 == 0 || xx % 4 == 0) k *= 0.62f;
+                    break; }
+                case 14:
+                    if (x == 0 || y == 0 || x == 15 || y == 15) { r = 190; g = 225; b = 235; }
+                    else if ((x - y == 0 || x - y == 1) && x >= 3 && x <= 7) { r = 230; g = 245; b = 250; }
+                    else a = 0;
+                    k = 1.0f; break;
+                case 15:
+                    if (h2(15, x / 3, y / 3) > 0.7f && n > 0.25f) { r = 35; g = 35; b = 35; k = 0.8f + 0.4f * n; }
+                    break;
+                }
+                atlas[((t / 8) * 16 + y) * 128 + (t % 8) * 16 + x] = packa(r * k, g * k, b * k, a);
+            }
+}
+
+static int tile_of(int b, int f) {
+    switch (b) {
+    case GRASS: return f == 2 ? 0 : (f == 3 ? 2 : 1);
+    case DIRT: return 2;
+    case STONE: return 3;
+    case SAND: return 4;
+    case LOG: return (f == 2 || f == 3) ? 6 : 5;
+    case LEAVES: return 7;
+    case PLANKS: return 8;
+    case BRICK: return 9;
+    case WATER: return 10;
+    case SNOW: return f == 2 ? 11 : (f == 3 ? 2 : 12);
+    case COBBLE: return 13;
+    case GLASS: return 14;
+    case COAL: return 15;
+    }
+    return 3;
+}
+static void tile_uv(int t, float *u0, float *v0, float *u1, float *v1) {
+    float tx = (float)((t % 8) * 16), ty = (float)((t / 8) * 16);
+    *u0 = (tx + 0.02f) / 128.0f; *u1 = (tx + 15.98f) / 128.0f;
+    *v0 = (ty + 0.02f) / 32.0f;  *v1 = (ty + 15.98f) / 32.0f;
+}
+
 // ---------- mallas ----------
 static const int DX[6] = {1, -1, 0, 0, 0, 0}, DY[6] = {0, 0, 1, -1, 0, 0}, DZ[6] = {0, 0, 0, 0, 1, -1};
 static const float SH[6] = {0.85f, 0.75f, 1.0f, 0.5f, 0.65f, 0.7f};
@@ -129,42 +233,74 @@ static const unsigned char FC[6][4][3] = {
 
 static int face_visible(int b, int n) {
     if (b == WATER) return n == AIR;
-    return n == AIR || n == WATER;
+    if (b == GLASS) return n == AIR || n == WATER;
+    return n == AIR || n == WATER || n == GLASS;
+}
+
+// oclusion ambiental por vertice (sombras suaves en las esquinas)
+static float vertex_ao(int x, int y, int z, int f, const unsigned char *p) {
+    int ax = f >> 1, a1 = (ax + 1) % 3, a2 = (ax + 2) % 3;
+    int bx = x + DX[f], by = y + DY[f], bz = z + DZ[f];
+    int o1[3] = {0, 0, 0}, o2[3] = {0, 0, 0};
+    o1[a1] = p[a1] ? 1 : -1;
+    o2[a2] = p[a2] ? 1 : -1;
+    int s1 = solid(blk(bx + o1[0], by + o1[1], bz + o1[2]));
+    int s2 = solid(blk(bx + o2[0], by + o2[1], bz + o2[2]));
+    int c = solid(blk(bx + o1[0] + o2[0], by + o1[1] + o2[1], bz + o1[2] + o2[2]));
+    int ao = (s1 && s2) ? 0 : 3 - (s1 + s2 + c);
+    static const float t[4] = {0.5f, 0.68f, 0.84f, 1.0f};
+    return t[ao];
 }
 
 static void build_chunk(int cx, int cz) {
     Chunk *c = &chunks[cx][cz];
-    int x0 = cx * CS, z0 = cz * CS, pass, x, y, z, f, k, n;
+    int x0 = cx * CS, z0 = cz * CS, pass, phase, x, y, z, f, k, n = 0;
     if (c->v) { free(c->v); c->v = 0; }
     c->n = 0;
+    c->nop = 0;
     for (pass = 0; pass < 2; pass++) {
         n = 0;
-        for (x = x0; x < x0 + CS; x++)
-            for (y = 0; y < WY; y++)
-                for (z = z0; z < z0 + CS; z++) {
-                    int b = world[x][y][z];
-                    if (!b) continue;
-                    for (f = 0; f < 6; f++) {
-                        if (!face_visible(b, blk(x + DX[f], y + DY[f], z + DZ[f]))) continue;
-                        if (pass == 1) {
-                            Vtx q[4];
-                            float sh = SH[f] * jit(x, y, z);
-                            for (k = 0; k < 4; k++) {
-                                const unsigned char *p = FC[f][k], *cc;
-                                if (f == 2) cc = colTop[b];
-                                else if (b == GRASS && p[1] == 1) cc = colTop[b];
-                                else cc = colSide[b];
-                                q[k].c = pack(cc[0] * sh, cc[1] * sh, cc[2] * sh);
-                                q[k].x = (float)(x + p[0]);
-                                q[k].y = (float)y + ((b == WATER && p[1]) ? 0.88f : (float)p[1]);
-                                q[k].z = (float)(z + p[2]);
+        for (phase = 0; phase < 2; phase++) {          // fase 0 = opacos, fase 1 = agua
+            for (x = x0; x < x0 + CS; x++)
+                for (y = 0; y < WY; y++)
+                    for (z = z0; z < z0 + CS; z++) {
+                        int b = world[x][y][z];
+                        if (!b || (b == WATER) != phase) continue;
+                        for (f = 0; f < 6; f++) {
+                            if (!face_visible(b, blk(x + DX[f], y + DY[f], z + DZ[f]))) continue;
+                            if (pass == 1) {
+                                Vtx q[4];
+                                float ao[4], u0, v0, u1, v1;
+                                tile_uv(tile_of(b, f), &u0, &v0, &u1, &v1);
+                                for (k = 0; k < 4; k++) {
+                                    const unsigned char *p = FC[f][k];
+                                    int pu, pv;
+                                    ao[k] = (b == WATER) ? 1.0f : vertex_ao(x, y, z, f, p);
+                                    float sh = SH[f] * ao[k];
+                                    unsigned int col = pack(255 * sh, 255 * sh, 255 * sh);
+                                    if (b == WATER) col = (col & 0x00FFFFFFu) | (165u << 24);
+                                    if (f == 2 || f == 3) { pu = p[0]; pv = p[2]; }
+                                    else { pu = (f < 2) ? p[2] : p[0]; pv = 1 - p[1]; }
+                                    q[k].u = pu ? u1 : u0;
+                                    q[k].v = pv ? v1 : v0;
+                                    q[k].c = col;
+                                    q[k].x = (float)(x + p[0]);
+                                    q[k].y = (float)y + ((b == WATER && p[1]) ? 0.88f : (float)p[1]);
+                                    q[k].z = (float)(z + p[2]);
+                                }
+                                if (ao[0] + ao[2] >= ao[1] + ao[3]) {
+                                    c->v[n] = q[0]; c->v[n + 1] = q[1]; c->v[n + 2] = q[2];
+                                    c->v[n + 3] = q[0]; c->v[n + 4] = q[2]; c->v[n + 5] = q[3];
+                                } else {
+                                    c->v[n] = q[1]; c->v[n + 1] = q[2]; c->v[n + 2] = q[3];
+                                    c->v[n + 3] = q[1]; c->v[n + 4] = q[3]; c->v[n + 5] = q[0];
+                                }
                             }
-                            c->v[n] = q[0]; c->v[n + 1] = q[1]; c->v[n + 2] = q[2];
-                            c->v[n + 3] = q[0]; c->v[n + 4] = q[2]; c->v[n + 5] = q[3];
+                            n += 6;
                         }
-                        n += 6;
                     }
-                }
+            if (pass == 1 && phase == 0) c->nop = n;
+        }
         if (pass == 0) {
             if (n == 0) return;
             c->v = (Vtx *)malloc(n * sizeof(Vtx));
@@ -200,7 +336,12 @@ static int collides(float x, float y, float z) {
 }
 
 static void spawn(void) {
-    int x = WX / 2, z = WZ / 2, y;
+    int x = WX / 2, z = WZ / 2, y, i;
+    for (i = 0; i < 3000; i++) {
+        int tx = WX / 2 + rand() % 41 - 20, tz = WZ / 2 + rand() % 41 - 20;
+        for (y = WY - 1; y > 0 && world[tx][y][tz] == AIR; y--) {}
+        if (world[tx][y][tz] == GRASS) { x = tx; z = tz; break; }
+    }
     for (y = WY - 1; y > 0 && world[x][y][z] == AIR; y--) {}
     px = x + 0.5f; pz = z + 0.5f; py = (float)(y + 1);
     vy = 0; yaw = 0; pitch = 0; sel = 0; fly = 0;
@@ -218,11 +359,16 @@ static int load_game(void) {
     FILE *f = fopen(savepath, "rb");
     if (!f) return 0;
     float d[6];
+    long sz;
+    fseek(f, 0, SEEK_END);
+    sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (sz != (long)(sizeof(world) + 6 * sizeof(float))) { fclose(f); return 0; }
     int ok = fread(world, 1, sizeof(world), f) == sizeof(world) && fread(d, sizeof(float), 6, f) == 6;
     fclose(f);
     if (!ok) return 0;
     px = d[0]; py = d[1]; pz = d[2]; yaw = d[3]; pitch = d[4]; sel = (int)d[5];
-    if (sel < 0 || sel > 7) sel = 0;
+    if (sel < 0 || sel >= NHOT) sel = 0;
     vy = 0; fly = 0;
     return 1;
 }
@@ -299,6 +445,8 @@ int main(int argc, char *argv[]) {
 
     seed = sceKernelGetSystemTimeLow();
     srand(seed);
+    gen_atlas();
+    sceKernelDcacheWritebackAll();
     memset(chunks, 0, sizeof(chunks));
     gen_world();
     spawn();
@@ -327,8 +475,8 @@ int main(int argc, char *argv[]) {
         if (pitch < -1.5f) pitch = -1.5f;
 
         // hotbar y modos
-        if (pressed & PSP_CTRL_TRIANGLE) sel = (sel + 1) % 8;
-        if (pressed & PSP_CTRL_SQUARE) sel = (sel + 7) % 8;
+        if (pressed & PSP_CTRL_TRIANGLE) sel = (sel + 1) % NHOT;
+        if (pressed & PSP_CTRL_SQUARE) sel = (sel + NHOT - 1) % NHOT;
         if (pressed & PSP_CTRL_START) fly = !fly;
         if (pressed & PSP_CTRL_SELECT) { save_game(); saveflash = 1.0f; }
 
@@ -338,7 +486,7 @@ int main(int argc, char *argv[]) {
         if (fabsf(ay) < 0.2f) ay = 0;
         float sy = sinf(yaw), cy = cosf(yaw);
         int inwater = blk((int)floorf(px), (int)floorf(py + 0.4f), (int)floorf(pz)) == WATER;
-        float speed = fly ? 12.0f : (inwater ? 2.5f : 4.5f);
+        float speed = fly ? 12.0f : (inwater ? 2.5f : ((pad.Buttons & PSP_CTRL_CIRCLE) ? 6.5f : 4.5f));
         float dx = (sy * (-ay) + cy * ax) * speed * dt;
         float dz = (cy * ay + sy * ax) * speed * dt;
         int cross = pad.Buttons & PSP_CTRL_CROSS;
@@ -365,6 +513,9 @@ int main(int argc, char *argv[]) {
 
         // romper / poner
         cool -= dt;
+        tod += dt / 360.0f;
+        if (tod >= 1.0f) tod -= 1.0f;
+        ctime += dt;
         if (saveflash > 0) saveflash -= dt;
         {
             int hx, hy, hz, lx, ly, lz;
@@ -391,11 +542,31 @@ int main(int argc, char *argv[]) {
 
         // ---------- dibujar ----------
         sceGuStart(GU_DIRECT, list);
-        sceGuClearColor(SKY);
+        float sn = cosf(tod * 6.2831853f);
+        float kd = sn * 2.0f + 0.6f;
+        if (kd < 0) kd = 0;
+        if (kd > 1) kd = 1;
+        float sw = 1.0f - fabsf(sn) / 0.3f;
+        if (sw < 0) sw = 0;
+        sw *= 0.45f;
+        float sr = 8 + 127 * kd, sg = 10 + 191 * kd, sb = 28 + 207 * kd;
+        sr = sr * (1 - sw) + 240 * sw; sg = sg * (1 - sw) + 130 * sw; sb = sb * (1 - sw) + 70 * sw;
+        unsigned int skycol = pack(sr, sg, sb);
+        sceGuClearColor(skycol);
         sceGuClearDepth(0);
         sceGuClear(GU_COLOR_BUFFER_BIT | GU_DEPTH_BUFFER_BIT);
         sceGuEnable(GU_DEPTH_TEST);
         sceGuEnable(GU_FOG);
+        sceGuFog(25.0f, 80.0f, skycol);
+        sceGuEnable(GU_BLEND);
+        sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0);
+        sceGuEnable(GU_ALPHA_TEST);
+        sceGuAlphaFunc(GU_GREATER, 0, 0xff);
+        sceGuTexMode(GU_PSM_8888, 0, 0, 0);
+        sceGuTexImage(0, 128, 32, 128, atlas);
+        sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
+        sceGuTexFilter(GU_NEAREST, GU_NEAREST);
+        sceGuTexWrap(GU_CLAMP, GU_CLAMP);
 
         sceGumMatrixMode(GU_PROJECTION);
         sceGumLoadIdentity();
@@ -420,26 +591,30 @@ int main(int argc, char *argv[]) {
         sceGumMatrixMode(GU_MODEL);
         sceGumLoadIdentity();
 
-        for (i = 0; i < CX; i++)
-            for (j = 0; j < CZ; j++) {
-                Chunk *c = &chunks[i][j];
-                if (!c->v || c->n == 0) continue;
-                float ddx = i * CS + CS / 2 - px, ddz = j * CS + CS / 2 - pz;
-                if (ddx * ddx + ddz * ddz > 100.0f * 100.0f) continue;
-                if (ddx * sy - ddz * cy < -24.0f) continue;
-                int off;
-                for (off = 0; off < c->n; off += 30000) {
-                    int cnt = c->n - off;
-                    if (cnt > 30000) cnt = 30000;
-                    sceGumDrawArray(GU_TRIANGLES, GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D, cnt, 0, c->v + off);
+        int ph;
+        sceGuEnable(GU_TEXTURE_2D);
+        for (ph = 0; ph < 2; ph++)                       // 0 = opacos, 1 = agua
+            for (i = 0; i < CX; i++)
+                for (j = 0; j < CZ; j++) {
+                    Chunk *c = &chunks[i][j];
+                    if (!c->v || c->n == 0) continue;
+                    float ddx = i * CS + CS / 2 - px, ddz = j * CS + CS / 2 - pz;
+                    if (ddx * ddx + ddz * ddz > 85.0f * 85.0f) continue;
+                    if (ddx * sy - ddz * cy < -24.0f) continue;
+                    int off = ph ? c->nop : 0, end = ph ? c->n : c->nop;
+                    for (; off < end; off += 30000) {
+                        int cnt = end - off;
+                        if (cnt > 30000) cnt = 30000;
+                        sceGumDrawArray(GU_TRIANGLES, GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D, cnt, 0, c->v + off);
+                    }
                 }
-            }
+        sceGuDisable(GU_TEXTURE_2D);
 
         // contorno del bloque apuntado
         {
             int hx, hy, hz, lx, ly, lz;
             if (raycast(&hx, &hy, &hz, &lx, &ly, &lz)) {
-                Vtx *lv = (Vtx *)sceGuGetMemory(24 * sizeof(Vtx));
+                CVtx *lv = (CVtx *)sceGuGetMemory(24 * sizeof(CVtx));
                 int n = 0, a, bit;
                 for (a = 0; a < 8; a++)
                     for (bit = 0; bit < 3; bit++) {
@@ -458,22 +633,63 @@ int main(int argc, char *argv[]) {
             }
         }
 
+        // nubes
+        {
+            float cs = 12.0f, ox = ctime * 1.5f, yy = WY + 8.0f;
+            int gx, gz, cn = 0, cxc = (int)floorf((px + ox) / cs), czc = (int)floorf(pz / cs);
+            CVtx *cv = (CVtx *)sceGuGetMemory(300 * 6 * sizeof(CVtx));
+            for (gx = -8; gx <= 8; gx++)
+                for (gz = -8; gz <= 8; gz++) {
+                    int ix = cxc + gx, iz = czc + gz;
+                    if (vnoise(ix * 0.35f, iz * 0.35f) < 0.58f) continue;
+                    float x0 = ix * cs - ox, z0 = iz * cs;
+                    cv[cn].c = cv[cn + 1].c = cv[cn + 2].c = cv[cn + 3].c = cv[cn + 4].c = cv[cn + 5].c = 0xB4FFFFFFu;
+                    cv[cn].x = x0;      cv[cn].y = yy;      cv[cn].z = z0;
+                    cv[cn + 1].x = x0 + cs; cv[cn + 1].y = yy; cv[cn + 1].z = z0;
+                    cv[cn + 2].x = x0 + cs; cv[cn + 2].y = yy; cv[cn + 2].z = z0 + cs;
+                    cv[cn + 3] = cv[cn];
+                    cv[cn + 4] = cv[cn + 2];
+                    cv[cn + 5].x = x0;  cv[cn + 5].y = yy;  cv[cn + 5].z = z0 + cs;
+                    cn += 6;
+                }
+            if (cn > 0) sceGumDrawArray(GU_TRIANGLES, GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D, cn, 0, cv);
+        }
+
         // HUD
         sceGuDisable(GU_DEPTH_TEST);
         sceGuDisable(GU_FOG);
-        sp = (V2 *)sceGuGetMemory(96 * sizeof(V2));
+        sp = (V2 *)sceGuGetMemory(128 * sizeof(V2));
         spn = 0;
+        {
+            int da = (int)((1.0f - kd) * 150.0f);
+            if (da > 0) rect(0, 0, SCR_W, SCR_H, ((unsigned int)da << 24) | 0x00300A0Au);
+            if (blk((int)floorf(px), (int)floorf(py + EYE), (int)floorf(pz)) == WATER) rect(0, 0, SCR_W, SCR_H, 0x6EC06A1Eu);
+        }
         rect(234, 135, 12, 2, 0xFFFFFFFF);
         rect(239, 130, 2, 12, 0xFFFFFFFF);
-        for (i = 0; i < 8; i++) {
-            int x = 121 + i * 30, y = SCR_H - 36;
+        rect(86, SCR_H - 40, 308, 36, 0x80000000u);
+        for (i = 0; i < NHOT; i++) {
+            int x = 90 + i * 30, y = SCR_H - 36;
             rect(x, y, 28, 28, i == sel ? 0xFFFFFFFF : 0xFF404040);
-            rect(x + 2, y + 2, 24, 10, packc(colTop[hot[i]]));
-            rect(x + 2, y + 12, 24, 14, packc(colSide[hot[i]]));
+            rect(x + 2, y + 2, 24, 24, 0xFF202020);
         }
         if (fly) rect(4, 4, 10, 10, 0xFFFFC040);
         if (saveflash > 0) rect(18, 4, 10, 10, 0xFF40FF40);
         sceGuDrawArray(GU_SPRITES, GU_COLOR_8888 | GU_VERTEX_16BIT | GU_TRANSFORM_2D, spn, 0, sp);
+        {
+            Vtx *tv = (Vtx *)sceGuGetMemory(NHOT * 2 * sizeof(Vtx));
+            for (i = 0; i < NHOT; i++) {
+                float u0, v0, u1, v1;
+                int x = 90 + i * 30, y = SCR_H - 36;
+                tile_uv(hot[i] == GRASS ? 0 : tile_of(hot[i], 4), &u0, &v0, &u1, &v1);
+                tv[2 * i].u = u0; tv[2 * i].v = v0; tv[2 * i].c = 0xFFFFFFFFu;
+                tv[2 * i].x = (float)(x + 2); tv[2 * i].y = (float)(y + 2); tv[2 * i].z = 0;
+                tv[2 * i + 1].u = u1; tv[2 * i + 1].v = v1; tv[2 * i + 1].c = 0xFFFFFFFFu;
+                tv[2 * i + 1].x = (float)(x + 26); tv[2 * i + 1].y = (float)(y + 26); tv[2 * i + 1].z = 0;
+            }
+            sceGuEnable(GU_TEXTURE_2D);
+            sceGuDrawArray(GU_SPRITES, GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_2D, NHOT * 2, 0, tv);
+        }
 
         sceGuFinish();
         sceGuSync(0, 0);
