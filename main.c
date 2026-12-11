@@ -30,12 +30,6 @@ PSP_MAIN_THREAD_ATTR(PSP_THREAD_ATTR_USER | PSP_THREAD_ATTR_VFPU);
 enum { AIR, GRASS, DIRT, STONE, SAND, LOG, LEAVES, PLANKS, BRICK, WATER, SNOW, COBBLE, GLASS, COAL, NBLK };
 
 static unsigned char world[WX][WY][WZ];
-static const unsigned char colTop[NBLK][3] = {
-    {0, 0, 0}, {95, 170, 60}, {134, 96, 67}, {125, 125, 125}, {219, 207, 142},
-    {160, 130, 80}, {50, 130, 40}, {170, 130, 80}, {150, 60, 50}, {50, 100, 220}};
-static const unsigned char colSide[NBLK][3] = {
-    {0, 0, 0}, {134, 96, 67}, {134, 96, 67}, {125, 125, 125}, {219, 207, 142},
-    {102, 78, 48}, {50, 130, 40}, {170, 130, 80}, {150, 60, 50}, {50, 100, 220}};
 static const int hot[NHOT] = {GRASS, DIRT, STONE, COBBLE, SAND, LOG, LEAVES, PLANKS, BRICK, GLASS};
 
 typedef struct { float u, v; unsigned int c; float x, y, z; } Vtx;
@@ -48,7 +42,7 @@ static unsigned int __attribute__((aligned(16))) list[262144];
 static char savepath[300] = "world.sav";
 static unsigned int seed = 1337;
 static unsigned int __attribute__((aligned(16))) atlas[128 * 32];
-static float tod = 0.8f, ctime = 0.0f;
+static float tod = 0.8f, cloudt = 0.0f;
 
 // ---------- utilidades ----------
 static float hashf(int x, int z) {
@@ -65,18 +59,12 @@ static float vnoise(float x, float z) {
     float a = hashf(xi, zi), b = hashf(xi + 1, zi), c = hashf(xi, zi + 1), d = hashf(xi + 1, zi + 1);
     return a + (b - a) * fx + (c - a) * fz + (a - b - c + d) * fx * fz;
 }
-static float jit(int x, int y, int z) {
-    unsigned int h = (unsigned int)x * 73856093u ^ (unsigned int)y * 19349663u ^ (unsigned int)z * 83492791u;
-    h = (h ^ (h >> 13)) * 1274126177u;
-    return 0.92f + 0.16f * (((h >> 8) & 255) / 255.0f);
-}
 static unsigned int pack(float r, float g, float b) {
     if (r > 255) r = 255;
     if (g > 255) g = 255;
     if (b > 255) b = 255;
     return 0xFF000000u | ((unsigned int)b << 16) | ((unsigned int)g << 8) | (unsigned int)r;
 }
-static unsigned int packc(const unsigned char *c) { return pack(c[0], c[1], c[2]); }
 
 static int blk(int x, int y, int z) {
     if (y < 0) return STONE;
@@ -515,7 +503,7 @@ int main(int argc, char *argv[]) {
         cool -= dt;
         tod += dt / 360.0f;
         if (tod >= 1.0f) tod -= 1.0f;
-        ctime += dt;
+        cloudt += dt;
         if (saveflash > 0) saveflash -= dt;
         {
             int hx, hy, hz, lx, ly, lz;
@@ -635,7 +623,7 @@ int main(int argc, char *argv[]) {
 
         // nubes
         {
-            float cs = 12.0f, ox = ctime * 1.5f, yy = WY + 8.0f;
+            float cs = 12.0f, ox = cloudt * 1.5f, yy = WY + 8.0f;
             int gx, gz, cn = 0, cxc = (int)floorf((px + ox) / cs), czc = (int)floorf(pz / cs);
             CVtx *cv = (CVtx *)sceGuGetMemory(300 * 6 * sizeof(CVtx));
             for (gx = -8; gx <= 8; gx++)
