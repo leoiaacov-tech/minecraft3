@@ -16,15 +16,17 @@ PSP_MAIN_THREAD_ATTR(PSP_THREAD_ATTR_USER | PSP_THREAD_ATTR_VFPU);
 #define BUF_W 512
 #define SCR_W 480
 #define SCR_H 272
-#define WX 96
+#define WX 128
 #define WY 48
-#define WZ 96
+#define WZ 128
 #define CS 16
 #define CX (WX / CS)
 #define CZ (WZ / CS)
 #define WATER_LEVEL 14
 #define NHOT 10
-#define NSAVE (6 + NHOT)
+#define NOLD (6 + NHOT + 1 + 32)
+#define BAGN 30
+#define NSAVE (NOLD + BAGN)
 #define INVC 8
 #define INVR 3
 #define EYE 1.62f
@@ -39,9 +41,16 @@ static const int invitems[INVC * INVR] = {
     GRASS, DIRT, STONE, COBBLE, SAND, GRAVEL, SNOW, COAL,
     LOG, LEAVES, PLANKS, BRICK, GLASS, SHELF, BEDROCK, WATER,
     WOOLW, WOOLR, WOOLB, WOOLY, TALLGRASS, FLOWR, FLOWY, 0};
-static const float RD[3] = {45.0f, 65.0f, 85.0f};
+static const float RD[3] = {32.0f, 48.0f, 68.0f};
 static int invopen = 0, icx = 0, icy = 0, rdist = 1;
 static float taptimer = 0.0f;
+static int menu = 1, msel = 0, survival = 0, hp = 10;
+static int have[32], bag[BAGN];
+static int pausa = 0, psel = 0, page = 0, held = 0;
+// ajustes: distancia, camara, niebla, nubes, particulas, zombis, siempre de dia
+#define NOPT 7
+static int opt[NOPT] = {1, 1, 1, 1, 1, 1, 0};
+static float air = 10.0f, mining = 0.0f, hurt = 0.0f;
 
 typedef struct { float u, v; unsigned int c; float x, y, z; } Vtx;
 typedef struct { unsigned int c; float x, y, z; } CVtx;
@@ -114,7 +123,7 @@ static void gen_world(void) {
             }
             for (y = hh + 1; y <= WATER_LEVEL; y++) world[x][y][z] = WATER;
         }
-    for (i = 0; i < 300; i++) {
+    for (i = 0; i < 540; i++) {
         x = 3 + rand() % (WX - 6);
         z = 3 + rand() % (WZ - 6);
         for (y = WY - 1; y > 0 && world[x][y][z] == AIR; y--) {}
@@ -318,6 +327,8 @@ static void emit_plant(Vtx *o, int x, int y, int z, int tile) {
         Vtx c = {u1, v0, col, x2, y + 1.0f, z2}, d = {u0, v0, col, x1, y + 1.0f, z1};
         o[q * 6] = a; o[q * 6 + 1] = b; o[q * 6 + 2] = c;
         o[q * 6 + 3] = a; o[q * 6 + 4] = c; o[q * 6 + 5] = d;
+        o[12 + q * 6] = a; o[12 + q * 6 + 1] = c; o[12 + q * 6 + 2] = b;
+        o[12 + q * 6 + 3] = a; o[12 + q * 6 + 4] = d; o[12 + q * 6 + 5] = c;
     }
 }
 
@@ -430,7 +441,7 @@ static void burst(int x, int y, int z, int b) {
 
 static void build_chunk(int cx, int cz) {
     Chunk *c = &chunks[cx][cz];
-    int x0 = cx * CS, z0 = cz * CS, pass, phase, x, y, z, f, k, n = 0;
+    int x0 = cx * CS, z0 = cz * CS, pass, phase, x, y, z, f, n = 0;
     if (c->v) { free(c->v); c->v = 0; }
     c->n = 0;
     c->nop = 0;
@@ -444,7 +455,7 @@ static void build_chunk(int cx, int cz) {
                         if (!b || (b == WATER) != phase) continue;
                         if (isplant(b)) {
                             if (pass == 1) emit_plant(c->v + n, x, y, z, tile_of(b, 0));
-                            n += 12;
+                            n += 24;
                             continue;
                         }
                         for (f = 0; f < 6; f++) {
@@ -515,6 +526,9 @@ static void save_game(void) {
     float d[NSAVE] = {px, py, pz, yaw, pitch, (float)sel};
     int hi;
     for (hi = 0; hi < NHOT; hi++) d[6 + hi] = (float)hot[hi];
+    d[6 + NHOT] = (float)hp;
+    for (hi = 0; hi < 32; hi++) d[7 + NHOT + hi] = (float)have[hi];
+    for (hi = 0; hi < BAGN; hi++) d[NOLD + hi] = (float)bag[hi];
     fwrite(world, 1, sizeof(world), f);
     fwrite(d, sizeof(float), NSAVE, f);
     fclose(f);
@@ -522,19 +536,24 @@ static void save_game(void) {
 static int load_game(void) {
     FILE *f = fopen(savepath, "rb");
     if (!f) return 0;
-    float d[NSAVE];
-    long sz;
+    float d[NSAVE] = {0};
+    long sz, nd;
     int hi;
     fseek(f, 0, SEEK_END);
     sz = ftell(f);
     fseek(f, 0, SEEK_SET);
-    if (sz != (long)(sizeof(world) + NSAVE * sizeof(float))) { fclose(f); return 0; }
-    int ok = fread(world, 1, sizeof(world), f) == sizeof(world) && fread(d, sizeof(float), NSAVE, f) == NSAVE;
+    nd = (sz - (long)sizeof(world)) / (long)sizeof(float);
+    if ((nd != NOLD && nd != NSAVE) || sz != (long)(sizeof(world) + nd * sizeof(float))) { fclose(f); return 0; }
+    int ok = fread(world, 1, sizeof(world), f) == sizeof(world) && fread(d, sizeof(float), nd, f) == (size_t)nd;
     fclose(f);
     if (!ok) return 0;
     px = d[0]; py = d[1]; pz = d[2]; yaw = d[3]; pitch = d[4]; sel = (int)d[5];
     if (sel < 0 || sel >= NHOT) sel = 0;
-    for (hi = 0; hi < NHOT; hi++) { int hv = (int)d[6 + hi]; if (hv > 0 && hv < NBLK) hot[hi] = hv; }
+    for (hi = 0; hi < NHOT; hi++) { int hv = (int)d[6 + hi]; if (hv >= 0 && hv < NBLK) hot[hi] = hv; }
+    for (hi = 0; hi < BAGN; hi++) { int bv = (int)d[NOLD + hi]; bag[hi] = (bv > 0 && bv < NBLK) ? bv : 0; }
+    hp = (int)d[6 + NHOT];
+    if (hp < 1 || hp > 10) hp = 10;
+    for (hi = 0; hi < 32; hi++) have[hi] = (int)d[7 + NHOT + hi];
     vy = 0; fly = 0;
     return 1;
 }
@@ -553,6 +572,90 @@ static int raycast(int *hx, int *hy, int *hz, int *lx, int *ly, int *lz) {
         cx = ix; cy = iy; cz = iz;
     }
     return 0;
+}
+
+// ---------- zombis ----------
+#define NZ 4
+static struct { float x, y, z, vy, cool, flash; int hp; } zom[NZ];
+static int zfree(float x, float y, float z) {
+    int ix = (int)floorf(x), iz = (int)floorf(z);
+    return !solid(blk(ix, (int)floorf(y + 0.05f), iz)) && !solid(blk(ix, (int)floorf(y + 1.5f), iz));
+}
+static void update_zombies(float dt, int night) {
+    static float timer = 0;
+    int i, y;
+    timer += dt;
+    for (i = 0; i < NZ; i++) {
+        if (zom[i].hp <= 0) {                       // aparecer de noche
+            if (!night || timer < 4.0f) continue;
+            float a = (rand() % 628) / 100.0f, x = px + cosf(a) * 18.0f, z = pz + sinf(a) * 18.0f;
+            if (x < 1 || z < 1 || x >= WX - 1 || z >= WZ - 1) continue;
+            for (y = WY - 2; y > 0 && !solid(world[(int)x][y][(int)z]); y--) {}
+            if (world[(int)x][y + 1][(int)z] == WATER) continue;
+            zom[i].x = x; zom[i].z = z; zom[i].y = (float)(y + 1); zom[i].vy = 0; zom[i].hp = 3;
+            timer = 0;
+            continue;
+        }
+        float dx = px - zom[i].x, dz = pz - zom[i].z, d = sqrtf(dx * dx + dz * dz);
+        if (d > 40.0f || (!night && (rand() % 200) == 0)) { zom[i].hp = 0; continue; }
+        zom[i].cool -= dt; zom[i].flash -= dt;
+        if (d > 0.8f) {
+            float nx = zom[i].x + dx / d * 2.0f * dt, nz = zom[i].z + dz / d * 2.0f * dt;
+            if (zfree(nx, zom[i].y, nz)) { zom[i].x = nx; zom[i].z = nz; }
+            else if (zom[i].vy == 0) zom[i].vy = 7.5f;
+        }
+        zom[i].vy -= 22.0f * dt;
+        float ny = zom[i].y + zom[i].vy * dt;
+        if (zfree(zom[i].x, ny, zom[i].z)) zom[i].y = ny;
+        else { if (zom[i].vy < 0) zom[i].y = floorf(ny + 0.05f) + 1.0f; zom[i].vy = 0; }
+        if (d < 1.1f && fabsf(py - zom[i].y) < 1.5f && zom[i].cool <= 0) { hp--; hurt = 0.4f; zom[i].cool = 1.2f; }
+    }
+}
+static int hit_zombie(void) {
+    float fx = sinf(yaw) * cosf(pitch), fy = sinf(pitch), fz = -cosf(yaw) * cosf(pitch);
+    int i;
+    for (i = 0; i < NZ; i++) {
+        if (zom[i].hp <= 0) continue;
+        float dx = zom[i].x - px, dy = zom[i].y + 1.0f - (py + EYE), dz = zom[i].z - pz;
+        float d = sqrtf(dx * dx + dy * dy + dz * dz);
+        if (d < 3.5f && d > 0.01f && (dx * fx + dy * fy + dz * fz) / d > 0.88f) {
+            zom[i].hp--; zom[i].flash = 0.2f; zom[i].vy = 4.0f;
+            return 1;
+        }
+    }
+    return 0;
+}
+static void box(float x, float y, float z, float w, float h, unsigned int c) {
+    CVtx *v = (CVtx *)sceGuGetMemory(36 * sizeof(CVtx));
+    static const int ord[6] = {0, 1, 2, 0, 2, 3};
+    int f, k;
+    for (f = 0; f < 6; f++)
+        for (k = 0; k < 6; k++) {
+            const unsigned char *p = FC[f][ord[k]];
+            CVtx *o = v + f * 6 + k;
+            unsigned int sh = (unsigned int)(SH[f] * 255);
+            o->c = 0xFF000000u | ((((c >> 16) & 255) * sh / 255) << 16) | ((((c >> 8) & 255) * sh / 255) << 8) | ((c & 255) * sh / 255);
+            o->x = x + (p[0] - 0.5f) * w; o->y = y + p[1] * h; o->z = z + (p[2] - 0.5f) * w;
+        }
+    sceGumDrawArray(GU_TRIANGLES, GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D, 36, 0, v);
+}
+
+// ---------- carga por zonas ----------
+static void stream_chunks(float range) {
+    int i, j, bi = -1, bj = 0, any = 0;
+    float best = (range + 16.0f) * (range + 16.0f);
+    for (i = 0; i < CX; i++)
+        for (j = 0; j < CZ; j++) {
+            Chunk *c = &chunks[i][j];
+            float dx = i * CS + CS / 2 - px, dz = j * CS + CS / 2 - pz, d = dx * dx + dz * dz;
+            if (d > (range + 40.0f) * (range + 40.0f)) {        // lejos: liberar memoria
+                if (c->v) { free(c->v); c->v = 0; c->n = 0; c->nop = 0; }
+                c->dirty = 1;
+            } else if (c->dirty && c->v) { build_chunk(i, j); c->dirty = 0; any = 1; }
+            else if (c->dirty && d < best) { best = d; bi = i; bj = j; }
+        }
+    if (bi >= 0) { build_chunk(bi, bj); chunks[bi][bj].dirty = 0; any = 1; }   // 1 nuevo por cuadro
+    if (any) sceKernelDcacheWritebackAll();
 }
 
 // ---------- 2D ----------
@@ -590,6 +693,100 @@ static int icon(Vtx *o, int b, float x, float y, float s) {
     n += iquad(o + n, lf, tile_of(b, 4), 0xFFC8C8C8u);
     n += iquad(o + n, rt, tile_of(b, 0), 0xFF969696u);
     return n;
+}
+
+// ---------- letras 3x5 ----------
+static void text(int x, int y, const char *t, int z, unsigned int c) {
+    static const unsigned short ab[26] = {025755, 065656, 034443, 065556, 074647, 074644, 034553, 055755, 072227, 011152, 055655, 044447, 057755,
+        065555, 025552, 065644, 025573, 065655, 034216, 072222, 055557, 055552, 055775, 055255, 055222, 071247};
+    static const unsigned short nu[10] = {075557, 026227, 071747, 071717, 055711, 074717, 074757, 071111, 075757, 075717};
+    int i;
+    for (; *t; t++, x += 4 * z) {
+        int g = (*t >= 'A' && *t <= 'Z') ? ab[*t - 'A'] : (*t >= '0' && *t <= '9') ? nu[*t - '0'] : 0;
+        for (i = 0; i < 15; i++)
+            if (g & (1 << (14 - i))) rect(x + (i % 3) * z, y + (i / 3) * z, z, z, c);
+    }
+}
+static void number(int x, int y, int v) {
+    char b[16];
+    snprintf(b, sizeof(b), "%d", v > 999 ? 999 : v);
+    text(x, y, b, 2, 0xFFFFFFFFu);
+}
+
+// ---------- supervivencia ----------
+static float hardness(int b) {
+    if (isplant(b)) return 0.05f;
+    if (b == STONE || b == COBBLE || b == BRICK || b == COAL) return 1.4f;
+    if (b == LOG || b == PLANKS || b == SHELF) return 0.9f;
+    if (b == LEAVES || b == GLASS) return 0.25f;
+    return 0.5f;
+}
+static void craft(int b) {
+    int from = 0, need = 1, give = 1;
+    if (b == PLANKS) { from = LOG; give = 4; }
+    else if (b == GLASS) { from = SAND; need = 2; }
+    else if (b == BRICK) { from = DIRT; need = 2; }
+    else if (b == SHELF) { from = PLANKS; need = 3; }
+    else if (b == STONE) { from = COBBLE; need = 2; }
+    if (from && have[from] >= need) { have[from] -= need; have[b] += give; }
+}
+static int *slot(int i) { return i < BAGN ? &bag[i] : &hot[i - BAGN]; }
+static void stash(int b) {                     // guardar en el primer hueco
+    int i;
+    for (i = 0; i < BAGN + NHOT; i++) if (!*slot(i)) { *slot(i) = b; return; }
+}
+static void sync_inv(void) {                   // en supervivencia solo lo que tienes
+    int i, b;
+    for (i = 0; i < BAGN + NHOT; i++) if (*slot(i) && have[*slot(i)] <= 0) *slot(i) = 0;
+    for (b = 1; b < NBLK; b++) {
+        if (have[b] <= 0 || b == held) continue;
+        for (i = 0; i < BAGN + NHOT && *slot(i) != b; i++) {}
+        if (i == BAGN + NHOT) stash(b);
+    }
+}
+static const int recipes[5] = {PLANKS, GLASS, BRICK, SHELF, STONE};
+static int page_item(int i) {                  // pagina 2: todos / crear
+    if (survival) return i < 5 ? recipes[i] : 0;
+    return i < INVC * INVR ? invitems[i] : 0;
+}
+static void config(int write) {
+    char path[320], *s;
+    FILE *f;
+    int i;
+    strcpy(path, savepath);
+    s = strrchr(path, '/');
+    strcpy(s ? s + 1 : path, "config.sav");
+    f = fopen(path, write ? "wb" : "rb");
+    if (!f) return;
+    if (write) fwrite(opt, sizeof(int), NOPT, f);
+    else if (fread(opt, sizeof(int), NOPT, f) != NOPT) opt[0] = 1;
+    fclose(f);
+    for (i = 0; i < NOPT; i++) if (opt[i] < 0 || opt[i] > (i < 2 ? 2 : 1)) opt[i] = (i < 2);
+    rdist = opt[0];
+}
+
+static void start_game(int surv, int fresh) {
+    char *s = strrchr(savepath, '/');
+    int i, j;
+    s = s ? s + 1 : savepath;
+    survival = surv;
+    strcpy(s, surv ? "surv.sav" : "world.sav");
+    seed = sceKernelGetSystemTimeLow();
+    srand(seed);
+    memset(have, 0, sizeof(have));
+    hp = 10; air = 10.0f; mining = 0; invopen = 0; pausa = 0; held = 0; page = 0;
+    memset(bag, 0, sizeof(bag));
+    for (i = 0; i < NHOT; i++) {
+        static const int def[NHOT] = {GRASS, DIRT, STONE, COBBLE, SAND, LOG, LEAVES, PLANKS, BRICK, GLASS};
+        hot[i] = surv ? 0 : def[i];
+    }
+    if (fresh || !load_game()) { gen_world(); spawn(); }
+    for (i = 0; i < CX; i++)
+        for (j = 0; j < CZ; j++) {
+            if (chunks[i][j].v) free(chunks[i][j].v);
+            chunks[i][j].v = 0; chunks[i][j].n = 0; chunks[i][j].nop = 0; chunks[i][j].dirty = 1;
+        }
+    memset(zom, 0, sizeof(zom));
 }
 
 // ---------- callbacks de salida ----------
@@ -639,15 +836,11 @@ int main(int argc, char *argv[]) {
     sceCtrlSetSamplingCycle(0);
     sceCtrlSetSamplingMode(PSP_CTRL_MODE_ANALOG);
 
-    seed = sceKernelGetSystemTimeLow();
-    srand(seed);
     gen_atlas();
     sceKernelDcacheWritebackAll();
     memset(chunks, 0, sizeof(chunks));
-    gen_world();
-    spawn();
-    load_game();
-    for (i = 0; i < CX; i++) for (j = 0; j < CZ; j++) chunks[i][j].dirty = 1;
+    config(0);
+    start_game(0, 0);
 
     SceCtrlData pad;
     unsigned int prev = 0, last = sceKernelGetSystemTimeLow();
@@ -661,26 +854,62 @@ int main(int argc, char *argv[]) {
         sceCtrlPeekBufferPositive(&pad, 1);
         unsigned int pressed = pad.Buttons & ~prev;
         prev = pad.Buttons;
-        if (pressed & PSP_CTRL_START) invopen = !invopen;
-        else if (invopen && (pressed & PSP_CTRL_CIRCLE)) invopen = 0;
-        if (invopen) {
-            if (pressed & PSP_CTRL_LEFT) icx = (icx + INVC - 1) % INVC;
-            if (pressed & PSP_CTRL_RIGHT) icx = (icx + 1) % INVC;
-            if (pressed & PSP_CTRL_UP) icy = (icy + INVR - 1) % INVR;
-            if (pressed & PSP_CTRL_DOWN) icy = (icy + 1) % INVR;
-            if ((pressed & PSP_CTRL_CROSS) && invitems[icy * INVC + icx]) hot[sel] = invitems[icy * INVC + icx];
-            if (pressed & PSP_CTRL_TRIANGLE) sel = (sel + 1) % NHOT;
-            if (pressed & PSP_CTRL_SQUARE) sel = (sel + NHOT - 1) % NHOT;
-            if ((pressed & PSP_CTRL_LTRIGGER) && rdist > 0) rdist--;
-            if ((pressed & PSP_CTRL_RTRIGGER) && rdist < 2) rdist++;
+        if (menu) {
+            if (pressed & (PSP_CTRL_UP | PSP_CTRL_DOWN)) msel = !msel;
+            if (pressed & (PSP_CTRL_CROSS | PSP_CTRL_SQUARE)) {
+                start_game(msel == 0, (pressed & PSP_CTRL_SQUARE) != 0);
+                menu = 0;
+                prev = 0xFFFFFFFFu;
+            }
+            if (menu) yaw += 0.15f * dt;
             pad.Buttons = 0; pad.Lx = 128; pad.Ly = 128; pressed = 0;
         }
+        if (!menu && (pressed & PSP_CTRL_START) && !invopen) { pausa = !pausa; psel = 0; pressed = 0; }
+        if (pausa) {
+            int d = (pressed & PSP_CTRL_RIGHT) ? 1 : ((pressed & PSP_CTRL_LEFT) ? -1 : 0);
+            if (pressed & PSP_CTRL_UP) psel = (psel + NOPT + 2) % (NOPT + 3);
+            if (pressed & PSP_CTRL_DOWN) psel = (psel + 1) % (NOPT + 3);
+            if (psel >= 1 && psel <= NOPT) {
+                int k = psel - 1, max = k < 2 ? 3 : 2;
+                if (pressed & PSP_CTRL_CROSS) d = 1;
+                if (d) { opt[k] = (opt[k] + d + max) % max; rdist = opt[0]; config(1); }
+            } else if (pressed & PSP_CTRL_CROSS) {
+                if (psel == 0) pausa = 0;
+                else { save_game(); saveflash = 1.0f; if (psel == NOPT + 2) { menu = 1; pausa = 0; } }
+            }
+            if (pressed & PSP_CTRL_CIRCLE) pausa = 0;
+        } else if (!menu) {
+            int close = invopen && (pressed & (PSP_CTRL_SELECT | PSP_CTRL_CIRCLE | PSP_CTRL_START));
+            if (close) { if (held) { stash(held); held = 0; } invopen = 0; pressed = 0; }
+            else if (pressed & PSP_CTRL_SELECT) { invopen = 1; page = 0; pressed = 0; }
+        }
+        if (invopen) {
+            int rows = page ? 3 : 4;
+            if (pressed & (PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER)) { page = !page; icy = 0; rows = page ? 3 : 4; }
+            if (pressed & PSP_CTRL_LEFT) icx = (icx + 9) % 10;
+            if (pressed & PSP_CTRL_RIGHT) icx = (icx + 1) % 10;
+            if (pressed & PSP_CTRL_UP) icy = (icy + rows - 1) % rows;
+            if (pressed & PSP_CTRL_DOWN) icy = (icy + 1) % rows;
+            if (pressed & PSP_CTRL_TRIANGLE) sel = (sel + 1) % NHOT;
+            if (pressed & PSP_CTRL_SQUARE) sel = (sel + NHOT - 1) % NHOT;
+            if (pressed & PSP_CTRL_CROSS) {
+                int i2 = icy * 10 + icx;
+                if (!page) { int *q = slot(i2), t = *q; *q = held; held = t; }     // tomar / dejar
+                else if (page_item(i2)) {
+                    if (survival) craft(page_item(i2));
+                    else hot[sel] = page_item(i2);
+                }
+            }
+        }
+        if (survival) sync_inv();
+        if (invopen || pausa) { pad.Buttons = 0; pad.Lx = 128; pad.Ly = 128; pressed = 0; }
+        if (pausa) dt = 0;
 
         // mirar (cruceta)
-        if (pad.Buttons & PSP_CTRL_LEFT) yaw -= 2.0f * dt;
-        if (pad.Buttons & PSP_CTRL_RIGHT) yaw += 2.0f * dt;
-        if (pad.Buttons & PSP_CTRL_UP) pitch += 1.5f * dt;
-        if (pad.Buttons & PSP_CTRL_DOWN) pitch -= 1.5f * dt;
+        if (pad.Buttons & PSP_CTRL_LEFT) yaw -= (1.2f + 0.8f * opt[1]) * dt;
+        if (pad.Buttons & PSP_CTRL_RIGHT) yaw += (1.2f + 0.8f * opt[1]) * dt;
+        if (pad.Buttons & PSP_CTRL_UP) pitch += (0.9f + 0.6f * opt[1]) * dt;
+        if (pad.Buttons & PSP_CTRL_DOWN) pitch -= (0.9f + 0.6f * opt[1]) * dt;
         if (pitch > 1.5f) pitch = 1.5f;
         if (pitch < -1.5f) pitch = -1.5f;
 
@@ -688,10 +917,9 @@ int main(int argc, char *argv[]) {
         if (pressed & PSP_CTRL_TRIANGLE) sel = (sel + 1) % NHOT;
         if (pressed & PSP_CTRL_SQUARE) sel = (sel + NHOT - 1) % NHOT;
         if (pressed & PSP_CTRL_CROSS) {
-            if (taptimer > 0) { fly = !fly; taptimer = 0; } else taptimer = 0.3f;
+            if (taptimer > 0 && !survival) { fly = !fly; taptimer = 0; } else taptimer = 0.3f;
         }
         if (taptimer > 0) taptimer -= dt;
-        if (pressed & PSP_CTRL_SELECT) { save_game(); saveflash = 1.0f; }
 
         // movimiento
         float ax = (pad.Lx - 128) / 128.0f, ay = (pad.Ly - 128) / 128.0f;
@@ -720,40 +948,61 @@ int main(int argc, char *argv[]) {
         onground = 0;
         if (!collides(px, ny, pz)) py = ny;
         else {
+            if (survival && vy < -13.0f && !inwater) { hp -= 1 + (int)((-vy - 13.0f) / 2.5f); hurt = 0.4f; }
             if (vy < 0) { py = floorf(ny + 0.001f) + 1.0f; onground = 1; }
             vy = 0;
         }
 
         if (onground && (ax != 0 || ay != 0)) walk += dt * 9.0f;
 
+        if (survival && !menu) {
+            static float regen = 0, drown = 0;
+            if (blk((int)floorf(px), (int)floorf(py + EYE), (int)floorf(pz)) == WATER) air -= dt;
+            else air = 10.0f;
+            if (air <= 0) { drown += dt; if (drown > 1.0f) { drown = 0; hp--; hurt = 0.4f; } }
+            regen += dt;
+            if (regen > 6.0f) { regen = 0; if (hp < 10) hp++; }
+            if (hp <= 0) { spawn(); memset(zom, 0, sizeof(zom)); hp = 10; air = 10.0f; hurt = 1.0f; }
+        }
+        if (!opt[5]) memset(zom, 0, sizeof(zom));
+        if (survival && !menu && !pausa && opt[5]) update_zombies(dt, cosf(tod * 6.2831853f) < -0.1f);
+        if (hurt > 0) hurt -= dt;
+
         // romper / poner
         cool -= dt;
         tod += dt / 360.0f;
         if (tod >= 1.0f) tod -= 1.0f;
+        if (opt[6]) tod = 0.0f;
         cloudt += dt;
         if (saveflash > 0) saveflash -= dt;
         {
             int hx, hy, hz, lx, ly, lz;
             int brk = pad.Buttons & PSP_CTRL_RTRIGGER, plc = pad.Buttons & PSP_CTRL_LTRIGGER;
-            if (((pressed & (PSP_CTRL_RTRIGGER | PSP_CTRL_LTRIGGER)) || cool <= 0) && (brk || plc)) {
-                if (raycast(&hx, &hy, &hz, &lx, &ly, &lz)) {
-                    if (brk) { burst(hx, hy, hz, world[hx][hy][hz]); set_block(hx, hy, hz, AIR); cool = 0.2f; }
-                    else if (inworld(lx, ly, lz) && !solid(world[lx][ly][lz])) {
-                        int old = world[lx][ly][lz];
-                        world[lx][ly][lz] = hot[sel];
-                        if (collides(px, py, pz)) world[lx][ly][lz] = old;
-                        else { mark(lx, lz); cool = 0.2f; }
-                    }
+            static int mx, my, mz;
+            int hit = (brk || plc) && raycast(&hx, &hy, &hz, &lx, &ly, &lz);
+            if (survival && (pressed & PSP_CTRL_RTRIGGER) && hit_zombie()) { brk = 0; hit = 0; cool = 0.3f; }
+            if (!brk || !hit) mining = 0;
+            if (brk && hit) {
+                int t = world[hx][hy][hz], go = cool <= 0;
+                if (survival) {                         // hay que mantener R
+                    if (hx != mx || hy != my || hz != mz) { mining = 0; mx = hx; my = hy; mz = hz; }
+                    if (t != BEDROCK) mining += dt / hardness(t);
+                    go = mining >= 1.0f;
                 }
+                if (go) {
+                    if (survival && !isplant(t)) have[t == GRASS ? DIRT : (t == STONE ? COBBLE : t)]++;
+                    burst(hx, hy, hz, t); set_block(hx, hy, hz, AIR); cool = 0.2f; mining = 0;
+                }
+            } else if (plc && hit && hot[sel] && cool <= 0 && (!survival || have[hot[sel]] > 0) &&
+                       inworld(lx, ly, lz) && !solid(world[lx][ly][lz])) {
+                int old = world[lx][ly][lz];
+                world[lx][ly][lz] = hot[sel];
+                if (collides(px, py, pz)) world[lx][ly][lz] = old;
+                else { mark(lx, lz); cool = 0.2f; if (survival) have[hot[sel]]--; }
             }
         }
 
-        // reconstruir mallas modificadas
-        int any = 0;
-        for (i = 0; i < CX; i++)
-            for (j = 0; j < CZ; j++)
-                if (chunks[i][j].dirty) { build_chunk(i, j); chunks[i][j].dirty = 0; any = 1; }
-        if (any) sceKernelDcacheWritebackAll();
+        stream_chunks(RD[rdist]);
 
         // ---------- dibujar ----------
         sceGuStart(GU_DIRECT, list);
@@ -771,11 +1020,11 @@ int main(int argc, char *argv[]) {
         sceGuClearDepth(0);
         sceGuClear(GU_COLOR_BUFFER_BIT | GU_DEPTH_BUFFER_BIT);
         sceGuEnable(GU_DEPTH_TEST);
-        sceGuEnable(GU_FOG);
+        if (opt[2]) sceGuEnable(GU_FOG); else sceGuDisable(GU_FOG);
         int ew = blk((int)floorf(px), (int)floorf(py + EYE), (int)floorf(pz)) == WATER;
         float fdist = RD[rdist];
         if (ew) sceGuFog(1.0f, 24.0f, 0xFFAA501Eu);
-        else sceGuFog(fdist * 0.35f, fdist * 0.95f, skycol);
+        else sceGuFog(fdist * 0.45f, fdist * 0.95f, skycol);
         sceGuEnable(GU_BLEND);
         sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0);
         sceGuEnable(GU_ALPHA_TEST);
@@ -835,7 +1084,7 @@ int main(int argc, char *argv[]) {
                 sceGumDrawArray(GU_TRIANGLES, GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D, 6, 0, q);
             }
             sceGuEnable(GU_DEPTH_TEST);
-            sceGuEnable(GU_FOG);
+            if (opt[2]) sceGuEnable(GU_FOG);
         }
         int ph;
         sceGuEnable(GU_TEXTURE_2D);
@@ -843,6 +1092,8 @@ int main(int argc, char *argv[]) {
             for (i = 0; i < CX; i++)
                 for (j = 0; j < CZ; j++) {
                     Chunk *c = &chunks[i][j];
+                    if (ph) sceGuDisable(GU_CULL_FACE);
+                    else { sceGuFrontFace(GU_CCW); sceGuEnable(GU_CULL_FACE); }
                     if (!c->v || c->n == 0) continue;
                     float ddx = i * CS + CS / 2 - px, ddz = j * CS + CS / 2 - pz;
                     if (ddx * ddx + ddz * ddz > (fdist + 12.0f) * (fdist + 12.0f)) continue;
@@ -855,8 +1106,18 @@ int main(int argc, char *argv[]) {
                         sceGumDrawArray(GU_TRIANGLES, GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D, cnt, 0, c->v + off);
                     }
                 }
+        sceGuDisable(GU_CULL_FACE);
+        sceGuFrontFace(GU_CW);
         draw_near(ex, ey, ez);
         sceGuDisable(GU_TEXTURE_2D);
+
+        for (i = 0; i < NZ && !menu; i++) {
+            if (zom[i].hp <= 0) continue;
+            int red = zom[i].flash > 0;
+            box(zom[i].x, zom[i].y, zom[i].z, 0.36f, 0.7f, red ? 0xFF3030E0u : 0xFF804030u);          // piernas
+            box(zom[i].x, zom[i].y + 0.7f, zom[i].z, 0.52f, 0.62f, red ? 0xFF3030E0u : 0xFF909020u);  // cuerpo
+            box(zom[i].x, zom[i].y + 1.32f, zom[i].z, 0.46f, 0.46f, red ? 0xFF3030E0u : 0xFF409860u); // cabeza
+        }
 
         {   // particulas
             CVtx *pv = (CVtx *)sceGuGetMemory(NPART * 6 * sizeof(CVtx));
@@ -876,7 +1137,7 @@ int main(int argc, char *argv[]) {
                     pn++;
                 }
             }
-            if (pn) sceGumDrawArray(GU_TRIANGLES, GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D, pn, 0, pv);
+            if (pn && opt[4]) sceGumDrawArray(GU_TRIANGLES, GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D, pn, 0, pv);
         }
 
         // contorno del bloque apuntado
@@ -921,13 +1182,13 @@ int main(int argc, char *argv[]) {
                     cv[cn + 5].x = x0;  cv[cn + 5].y = yy;  cv[cn + 5].z = z0 + cs;
                     cn += 6;
                 }
-            if (cn > 0) sceGumDrawArray(GU_TRIANGLES, GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D, cn, 0, cv);
+            if (cn > 0 && opt[3]) sceGumDrawArray(GU_TRIANGLES, GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D, cn, 0, cv);
         }
 
         // HUD
         sceGuDisable(GU_DEPTH_TEST);
         sceGuDisable(GU_FOG);
-        sp = (V2 *)sceGuGetMemory(256 * sizeof(V2));
+        sp = (V2 *)sceGuGetMemory(1024 * sizeof(V2));
         spn = 0;
         {
             int da = (int)((1.0f - kd) * 150.0f);
@@ -937,15 +1198,12 @@ int main(int argc, char *argv[]) {
         rect(234, 135, 12, 2, 0xFFFFFFFF);
         rect(239, 130, 2, 12, 0xFFFFFFFF);
         if (invopen) {
-            int ix, iy, kk;
-            rect(96, 36, 288, 122, 0xC8101010u);
-            for (iy = 0; iy < INVR; iy++)
-                for (ix = 0; ix < INVC; ix++) {
-                    int bx = 104 + ix * 34, by = 44 + iy * 36;
-                    rect(bx, by, 32, 32, (ix == icx && iy == icy) ? 0xFFFFFFFFu : 0xFF505050u);
-                    rect(bx + 2, by + 2, 28, 28, 0xFF202020u);
-                }
-            for (kk = 0; kk < 3; kk++) rect(330 + kk * 16, 150, 12, 4, kk <= rdist ? 0xFF40FF40u : 0xFF404040u);
+            rect(64, 22, 352, 176, 0xE0303030u);
+            for (i = 0; i < (page ? 30 : BAGN + NHOT); i++) {
+                int bx = 70 + (i % 10) * 34, by = 46 + (i / 10) * 34 + (i >= BAGN ? 8 : 0);
+                rect(bx, by, 32, 32, (i % 10 == icx && i / 10 == icy) ? 0xFFFFFFFFu : (i == BAGN + sel ? 0xFF40E0FFu : 0xFF808080u));
+                rect(bx + 2, by + 2, 28, 28, 0xFF404040u);
+            }
         }
         rect(86, SCR_H - 40, 308, 36, 0x80000000u);
         for (i = 0; i < NHOT; i++) {
@@ -957,24 +1215,67 @@ int main(int argc, char *argv[]) {
         if (saveflash > 0) rect(18, 4, 10, 10, 0xFF40FF40);
         sceGuDrawArray(GU_SPRITES, GU_COLOR_8888 | GU_VERTEX_16BIT | GU_TRANSFORM_2D, spn, 0, sp);
         {
-            Vtx *tv = (Vtx *)sceGuGetMemory((NHOT + INVC * INVR + 1) * 18 * sizeof(Vtx));
+            Vtx *tv = (Vtx *)sceGuGetMemory((BAGN + NHOT + 2) * 18 * sizeof(Vtx));
             int cnt = 0;
-            for (i = 0; i < NHOT; i++)
-                cnt += icon(tv + cnt, hot[i], (float)(90 + i * 30 + 3), (float)(SCR_H - 36 + 3), 22.0f);
+            for (i = 0; i < NHOT && !menu && !invopen; i++)
+                if (hot[i]) cnt += icon(tv + cnt, hot[i], (float)(90 + i * 30 + 3), (float)(SCR_H - 36 + 3), 22.0f);
             if (invopen) {
-                int ix, iy;
-                for (iy = 0; iy < INVR; iy++)
-                    for (ix = 0; ix < INVC; ix++) {
-                        int it = invitems[iy * INVC + ix];
-                        if (it) cnt += icon(tv + cnt, it, (float)(104 + ix * 34 + 3), (float)(44 + iy * 36 + 3), 26.0f);
-                    }
-            } else {                                        // bloque en la mano
+                for (i = 0; i < (page ? 30 : BAGN + NHOT); i++) {
+                    int it = page ? page_item(i) : *slot(i);
+                    if (it) cnt += icon(tv + cnt, it, (float)(70 + (i % 10) * 34 + 3), (float)(46 + (i / 10) * 34 + (i >= BAGN ? 8 : 0) + 3), 26.0f);
+                }
+                if (held) cnt += icon(tv + cnt, held, (float)(70 + icx * 34 + 14), (float)(46 + icy * 34 - 6), 26.0f);
+            } else if (!menu && !pausa && hot[sel]) {       // bloque en la mano
                 float bob = sinf(walk) * 4.0f + (cool > 0 ? cool * 80.0f : 0.0f);
                 cnt += icon(tv + cnt, hot[sel], 408.0f, 196.0f + bob, 64.0f);
             }
             sceGuEnable(GU_TEXTURE_2D);
             sceGuDrawArray(GU_TRIANGLES, GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_2D, cnt, 0, tv);
         }
+
+        sceGuDisable(GU_TEXTURE_2D);
+        sp = (V2 *)sceGuGetMemory(8000 * sizeof(V2));
+        spn = 0;
+        if (menu) {
+            rect(0, 0, SCR_W, SCR_H, 0x70000000u);
+            text(132, 40, "MINICRAFT", 6, 0xFF40E0FFu);
+            for (i = 0; i < 2; i++) {
+                rect(140, 110 + i * 40, 200, 30, msel == i ? 0xFF40A040u : 0xFF505050u);
+                text(i ? 193 : 189, 118 + i * 40, i ? "CREATIVO" : "SUPERVIVENCIA", 3 - !i, 0xFFFFFFFFu);
+            }
+            text(144, 210, "X JUGAR   CUADRADO NUEVO", 2, 0xFFFFFFFFu);
+        } else {
+            if (invopen) {
+                text(70, 30, page ? (survival ? "CREAR" : "TODOS LOS BLOQUES") : "MI INVENTARIO", 2, 0xFFFFFFFFu);
+                text(326, 32, "L R CAMBIAR", 2, 0xFFC0C0C0u);
+                if (survival)
+                    for (i = 0; i < (page ? 5 : BAGN + NHOT); i++) {
+                        int it = page ? page_item(i) : *slot(i);
+                        if (it) number(70 + (i % 10) * 34 + 3, 46 + (i / 10) * 34 + (i >= BAGN ? 8 : 0) + 20, have[it]);
+                    }
+                if (survival && page) text(70, 160, "X CREA EL BLOQUE MARCADO", 2, 0xFFFFFFFFu);
+            }
+            if (survival && !invopen && !pausa) {
+                for (i = 0; i < NHOT; i++) if (hot[i]) number(90 + i * 30 + 3, SCR_H - 17, have[hot[i]]);
+                for (i = 0; i < 10; i++) rect(90 + i * 12, SCR_H - 52, 9, 9, i < hp ? 0xFF3030E0u : 0xFF303030u);
+                if (air < 10.0f && air > 0) rect(274, SCR_H - 52, (int)(air * 12), 8, 0xFFFFC060u);
+                if (mining > 0) rect(220, 150, (int)(mining * 40), 4, 0xFFFFFFFFu);
+                if (hurt > 0) rect(0, 0, SCR_W, SCR_H, 0x500000FFu);
+            }
+        }
+        if (pausa) {
+            static const char *name[NOPT + 3] = {"CONTINUAR", "DISTANCIA", "CAMARA", "NIEBLA", "NUBES", "PARTICULAS", "ZOMBIS", "SIEMPRE DIA", "GUARDAR", "GUARDAR Y SALIR"};
+            static const char *lv[3] = {"BAJA", "MEDIA", "ALTA"};
+            rect(0, 0, SCR_W, SCR_H, 0xA0000000u);
+            text(210, 14, "PAUSA", 3, 0xFF40E0FFu);
+            for (i = 0; i < NOPT + 3; i++) {
+                int y = 40 + i * 22;
+                rect(100, y, 280, 19, psel == i ? 0xFF40A040u : 0xFF505050u);
+                text(108, y + 4, name[i], 2, 0xFFFFFFFFu);
+                if (i >= 1 && i <= NOPT) text(320, y + 4, i <= 2 ? lv[opt[i - 1]] : (opt[i - 1] ? "SI" : "NO"), 2, 0xFFFFFFFFu);
+            }
+        }
+        if (spn) sceGuDrawArray(GU_SPRITES, GU_COLOR_8888 | GU_VERTEX_16BIT | GU_TRANSFORM_2D, spn, 0, sp);
 
         sceGuFinish();
         sceGuSync(0, 0);
